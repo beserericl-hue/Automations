@@ -136,6 +136,29 @@ export default function ContentDetail() {
     },
   });
 
+  // Rename: fixes a misspelt title without touching the text.
+  const [editingTitle, setEditingTitle] = useState(false);
+  const [titleDraft, setTitleDraft] = useState('');
+  const titleMutation = useMutation({
+    mutationFn: async (title: string) => {
+      if (isImpersonating) {
+        await apiFetch(`/api/impersonate/write/content/${id}`, { method: 'PATCH', body: JSON.stringify({ title }) });
+        return;
+      }
+      const { error } = await supabase
+        .from('published_content_v2')
+        .update({ title, updated_at: new Date().toISOString() })
+        .eq('id', id!)
+        .eq('user_id', userId!);
+      if (error) throw error;
+    },
+    onSuccess: () => {
+      setEditingTitle(false);
+      queryClient.invalidateQueries({ queryKey: ['content-detail', id] });
+      queryClient.invalidateQueries({ predicate: (q) => q.queryKey.some((k) => typeof k === 'string' && k.includes('chapters')) });
+    },
+  });
+
   // Status change mutation
   const statusMutation = useMutation({
     mutationFn: async (newStatus: string) => {
@@ -431,7 +454,42 @@ export default function ContentDetail() {
       <div className="flex items-start justify-between gap-4">
         <div className="min-w-0">
           <button onClick={() => navigate(-1)} className="text-xs text-gray-400 hover:text-gray-600 mb-1">&larr; Back</button>
-          <h1 className="text-xl font-bold text-gray-900 dark:text-white truncate">{item.title}</h1>
+          {editingTitle ? (
+            <form
+              className="flex items-center gap-2"
+              onSubmit={(e) => {
+                e.preventDefault();
+                const t = titleDraft.trim();
+                if (!t || t === item.title) { setEditingTitle(false); return; }
+                titleMutation.mutate(t);
+              }}
+            >
+              <input
+                autoFocus
+                aria-label="Title"
+                value={titleDraft}
+                onChange={(e) => setTitleDraft(e.target.value)}
+                onKeyDown={(e) => { if (e.key === 'Escape') setEditingTitle(false); }}
+                className="min-w-0 flex-1 rounded-md border border-gray-300 bg-white px-2 py-1 text-xl font-bold text-gray-900 dark:border-gray-600 dark:bg-gray-800 dark:text-white"
+              />
+              <button type="submit" disabled={titleMutation.isPending} className="rounded-md bg-brand-600 px-3 py-1 text-sm font-medium text-white hover:bg-brand-700 disabled:opacity-50">
+                {titleMutation.isPending ? 'Saving…' : 'Save title'}
+              </button>
+              <button type="button" onClick={() => setEditingTitle(false)} className="text-sm text-gray-500 hover:text-gray-700">Cancel</button>
+            </form>
+          ) : (
+            <div className="flex items-center gap-2 min-w-0">
+              <h1 className="text-xl font-bold text-gray-900 dark:text-white truncate">{item.title}</h1>
+              <button
+                type="button"
+                onClick={() => { setTitleDraft(item.title); setEditingTitle(true); }}
+                className="shrink-0 rounded-md border border-gray-300 px-2 py-0.5 text-xs text-gray-600 hover:bg-gray-50 dark:border-gray-600 dark:text-gray-300 dark:hover:bg-gray-800"
+              >
+                Edit title
+              </button>
+            </div>
+          )}
+          {titleMutation.isError && <p className="text-xs text-red-600">Could not save the title.</p>}
           <div className="mt-1 flex flex-wrap items-center gap-3 text-xs text-gray-400">
             <span className="capitalize">{item.content_type.replace('_', ' ')}</span>
             {item.genre_slug && <span>{item.genre_slug.replace(/-/g, ' ')}</span>}
@@ -771,6 +829,9 @@ export default function ContentDetail() {
                 <AnnotationsPanel
                   contentId={id!}
                   onReveal={revealInEditor}
+                  onApplied={(text) => {
+                    replacedRef.current = text;
+                  }}
                   onHumanize={(text, passage) => {
                     setHumanizerSeed({ text, passage, nonce: Date.now() });
                     setActiveTab('humanize');

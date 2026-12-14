@@ -75,6 +75,18 @@ describe('applying a craft suggestion', () => {
     expect(appliedBody()).not.toHaveProperty('replacementText');
   });
 
+  it('hands the new wording to the editor so it can be marked, as a humanized passage is', async () => {
+    mockFetch.mockImplementation(async (path: string) =>
+      path.endsWith('/annotations/apply')
+        ? ({ success: true, applied: { replacement_text: 'The pot waited.' } } as never)
+        : (RESPONSE as never),
+    );
+    const onApplied = vi.fn();
+    renderWithProviders(<AnnotationsPanel contentId="c1" onApplied={onApplied} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Apply Fix' }));
+    await waitFor(() => expect(onApplied).toHaveBeenCalledWith('The pot waited.'));
+  });
+
   it("sends the author's own wording when it is edited first", async () => {
     renderWithProviders(<AnnotationsPanel contentId="c1" />);
     fireEvent.click(await screen.findByRole('button', { name: 'Edit first' }));

@@ -64,6 +64,8 @@ interface AnnotationsPanelProps {
   onReveal?: (quote: string) => RevealResult;
   /** Send a suggested replacement to the Humanizer tab, to replace the passage it would fix. */
   onHumanize?: (text: string, passage: string) => void;
+  /** Called with the new wording once a fix is applied, so the editor can mark it as it does a humanized passage. */
+  onApplied?: (replacementText: string) => void;
 }
 
 // Sprint 8: routes through apiFetch so the X-Impersonate-User header is
@@ -79,8 +81,8 @@ async function applyAnnotation(args: {
   annotationId: string;
   source: AnnotationSource;
   replacementText?: string;
-}): Promise<void> {
-  await apiFetch(`/api/content/${args.contentId}/annotations/apply`, {
+}): Promise<string> {
+  const res = await apiFetch<{ applied?: { replacement_text?: string } }>(`/api/content/${args.contentId}/annotations/apply`, {
     method: 'POST',
     body: JSON.stringify({
       annotationId: args.annotationId,
@@ -88,6 +90,7 @@ async function applyAnnotation(args: {
       ...(args.replacementText ? { replacementText: args.replacementText } : {}),
     }),
   });
+  return res?.applied?.replacement_text ?? args.replacementText ?? '';
 }
 
 async function dismissAnnotation(args: {
@@ -108,7 +111,7 @@ async function suggestAnnotation(args: { contentId: string; annotationId: string
   });
 }
 
-export default function AnnotationsPanel({ contentId, onReveal, onHumanize }: AnnotationsPanelProps) {
+export default function AnnotationsPanel({ contentId, onReveal, onHumanize, onApplied }: AnnotationsPanelProps) {
   const queryClient = useQueryClient();
   // Which finding the manuscript is currently showing, and how well its quote matched.
   const [shown, setShown] = useState<{ id: string; result: RevealResult } | null>(null);
@@ -129,7 +132,9 @@ export default function AnnotationsPanel({ contentId, onReveal, onHumanize }: An
 
   const apply = useMutation({
     mutationFn: applyAnnotation,
-    onSuccess: () => {
+    onSuccess: (replacement) => {
+      // Before the refetch, so the reloaded chapter arrives with the new wording already waiting to be shown.
+      if (replacement) onApplied?.(replacement);
       queryClient.invalidateQueries({ queryKey: ['chapter-annotations', contentId] });
       queryClient.invalidateQueries({ queryKey: ['content-detail', contentId] });
     },
