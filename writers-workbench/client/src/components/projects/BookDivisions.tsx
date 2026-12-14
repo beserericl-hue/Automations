@@ -8,7 +8,7 @@
  */
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiFetch, type ApiEnvelope } from '../../lib/api';
 import { useToast } from '../../contexts/ToastContext';
 import { useEngineJobQueue } from '../../hooks/useEngineJobQueue';
@@ -29,12 +29,74 @@ export function useBooks(projectId: string) {
   return { books: books.length > 1 ? books : [], seriesName: data?.series?.name ?? '' };
 }
 
+/**
+ * A book's title, with a way to correct it where it is shown. Saves through the same route as the
+ * Publish tab's Series panel, so a fix made here is the title everywhere (export, listing, covers).
+ */
+export function BookTitle({ projectId, book, className }: { projectId?: string; book: SeriesBook; className: string }) {
+  const queryClient = useQueryClient();
+  const { addToast } = useToast();
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState('');
+  const save = useMutation({
+    mutationFn: async (title: string) =>
+      apiFetch(`/api/publishing/project/${projectId}/series`, { method: 'PUT', body: JSON.stringify({ titles: { [String(book.index)]: title } }) }),
+    onSuccess: () => {
+      setEditing(false);
+      void queryClient.invalidateQueries({ queryKey: ['publishing', projectId] });
+    },
+    onError: (err: Error) => addToast(err.message || 'Could not save the book title', 'error'),
+  });
+  if (!editing) {
+    return (
+      <span className="inline-flex items-baseline gap-2">
+        <span className={className}>{book.title || 'Untitled book'}</span>
+        {projectId && (
+          <button
+            type="button"
+            data-testid={`book-rename-${book.index}`}
+            onClick={() => { setDraft(book.title); setEditing(true); }}
+            className="text-xs text-brand-600 hover:underline dark:text-brand-300"
+          >
+            Rename book
+          </button>
+        )}
+      </span>
+    );
+  }
+  return (
+    <form
+      className="inline-flex items-center gap-1.5"
+      onSubmit={(e) => {
+        e.preventDefault();
+        const t = draft.trim();
+        if (!t || t === book.title) { setEditing(false); return; }
+        save.mutate(t);
+      }}
+    >
+      <input
+        autoFocus
+        aria-label={`Title of book ${book.index}`}
+        value={draft}
+        maxLength={80}
+        onChange={(e) => setDraft(e.target.value)}
+        onKeyDown={(e) => { if (e.key === 'Escape') setEditing(false); }}
+        className="rounded-md border border-gray-300 bg-white px-2 py-0.5 text-sm text-gray-900 dark:border-gray-600 dark:bg-gray-800 dark:text-white"
+      />
+      <button type="submit" disabled={save.isPending} className="rounded-md bg-brand-600 px-2 py-0.5 text-xs font-medium text-white disabled:opacity-50">
+        {save.isPending ? 'Saving…' : 'Save'}
+      </button>
+      <button type="button" onClick={() => setEditing(false)} className="text-xs text-gray-500">Cancel</button>
+    </form>
+  );
+}
+
 export function bookOf(books: SeriesBook[], chapterNumber: number | null | undefined): SeriesBook | undefined {
   if (chapterNumber == null) return undefined;
   return books.find((b) => chapterNumber >= b.first_chapter && chapterNumber <= b.last_chapter);
 }
 
-export function BookHeaderRow({ book, total, colSpan }: { book: SeriesBook; total: number; colSpan: number }) {
+export function BookHeaderRow({ book, total, colSpan, projectId }: { book: SeriesBook; total: number; colSpan: number; projectId?: string }) {
   const coda = book.coda_draft;
   const codaState = !coda ? null : coda.applied_at ? 'closing scene added' : 'closing scene drafted';
   return (
@@ -44,7 +106,7 @@ export function BookHeaderRow({ book, total, colSpan }: { book: SeriesBook; tota
           <span className="text-xs font-semibold uppercase tracking-wide text-brand-700 dark:text-brand-300">
             Book {book.index} of {total}
           </span>
-          <span className="text-sm font-semibold text-gray-900 dark:text-white">{book.title || 'Untitled book'}</span>
+          <BookTitle projectId={projectId} book={book} className="text-sm font-semibold text-gray-900 dark:text-white" />
           <span className="text-xs text-gray-500 dark:text-gray-400">
             chapters {book.first_chapter} to {book.last_chapter}
             {book.estimated_pages ? ` · about ${book.estimated_pages.toLocaleString()} pages` : ''}
@@ -159,7 +221,7 @@ export function ChapterBookBanner({ projectId, chapterNumber, userId }: { projec
       <span className="font-semibold uppercase tracking-wide text-brand-700 dark:text-brand-300">
         Book {book.index} of {books.length}
       </span>
-      <span className="font-medium text-gray-900 dark:text-white">{book.title || 'Untitled book'}</span>
+      <BookTitle projectId={projectId} book={book} className="font-medium text-gray-900 dark:text-white" />
       <span className="text-gray-500 dark:text-gray-400">
         chapters {book.first_chapter} to {book.last_chapter}
         {endsBook ? ' · this chapter ends the book' : ''}

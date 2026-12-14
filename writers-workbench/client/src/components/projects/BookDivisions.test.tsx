@@ -38,6 +38,17 @@ describe('book divisions in the chapter list', () => {
     expect(row).toHaveTextContent('about 598 pages');
   });
 
+  it('renames a book from its header, saving through the series route', async () => {
+    renderWithProviders(<table><tbody><BookHeaderRow book={BOOKS[0]} total={3} colSpan={7} projectId="p1" /></tbody></table>);
+    fireEvent.click(screen.getByTestId('book-rename-1'));
+    fireEvent.change(screen.getByLabelText('Title of book 1'), { target: { value: 'The Colour of Old Pewter' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(mockFetch).toHaveBeenCalled());
+    const [path, init] = mockFetch.mock.calls[0];
+    expect(path).toBe('/api/publishing/project/p1/series');
+    expect(JSON.parse(String((init as { body: string }).body))).toEqual({ titles: { '1': 'The Colour of Old Pewter' } });
+  });
+
   it('offers Review ending on the chapter that ends a book, and not on the last book', () => {
     renderWithProviders(
       <>

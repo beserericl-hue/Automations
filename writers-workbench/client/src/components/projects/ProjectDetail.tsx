@@ -1309,7 +1309,7 @@ function ChaptersTab({
             const startsBook = thisBook && bookOf(books, chapters[i - 1]?.chapter_number)?.index !== thisBook.index;
             return (
               <Fragment key={ch.id}>
-              {startsBook && thisBook && <BookHeaderRow book={thisBook} total={books.length} colSpan={7} />}
+              {startsBook && thisBook && <BookHeaderRow book={thisBook} total={books.length} colSpan={7} projectId={projectId} />}
               <tr className="hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors">
                 <td className="px-4 py-3 text-sm text-gray-500">
                   {chapterDisplay}
