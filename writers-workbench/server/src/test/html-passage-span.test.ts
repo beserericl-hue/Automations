@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { buildCraftAnnotations, locateSpan, replacementForSpan } from '../routes/content-actions.js';
+import { buildCraftAnnotations, locateSpan, passageFromProblem, replacementForSpan } from '../routes/content-actions.js';
 
 // A chapter the editor has saved is HTML; a review finding quotes it as plain text with a blank line
 // between paragraphs. The two used to be unrelated, so such a finding could be read and never applied.
@@ -34,6 +34,25 @@ describe('a quote that spans paragraphs of an HTML chapter', () => {
     const [a] = buildCraftAnnotations(meta, 35, HTML, new Set());
     expect(a.suggestion?.action).toBe('replace');
     expect(a.suggestion?.replacement_text).toBe('Rewritten.');
+    expect(a.resolved).toBeUndefined();
+  });
+});
+
+describe('a finding with no pinned passage', () => {
+  const chapter = 'First paragraph.\n\nShe had been looking at this bluff for seven years, since the woman before her had brought her here and shown her the pit.\n\nLast paragraph.';
+  it('is pinned to the paragraph holding the sentence its problem quotes', () => {
+    const p = passageFromProblem(chapter, "The sentence 'She had been looking at this bluff for seven years' opens a paragraph that recounts history.");
+    expect(p).toBe('She had been looking at this bluff for seven years, since the woman before her had brought her here and shown her the pit.');
+  });
+  it('stays unpinned when the problem quotes nothing in the chapter', () => {
+    expect(passageFromProblem(chapter, 'The pacing drags in the middle.')).toBeNull();
+    expect(passageFromProblem(chapter, "The sentence 'Something that is nowhere in this chapter at all' is flat.")).toBeNull();
+  });
+  it('lists the wordings offered so far', () => {
+    const meta = { craft_findings: { findings: [{ dimension: 'prose_transparent', problem: "The sentence 'She had been looking at this bluff for seven years' is slow", replacements: ['a', 'b'], replacement: 'b' }] } };
+    const [a] = buildCraftAnnotations(meta, 17, chapter, new Set());
+    expect(a.evidence_quote).toContain('bluff for seven years');
+    expect(a.alternatives).toEqual(['a', 'b']);
     expect(a.resolved).toBeUndefined();
   });
 });

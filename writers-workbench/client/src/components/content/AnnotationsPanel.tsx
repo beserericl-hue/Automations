@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import CanonSync, { isOutlineMismatch } from './CanonSync';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiFetch } from '../../lib/api';
@@ -31,6 +31,8 @@ interface UnifiedAnnotation {
   evidence_quote: string | null;
   evidence_context: string | null;
   chapter_number: number | null;
+  /** Every wording offered for the passage, oldest first. */
+  alternatives?: string[];
   suggestion?: {
     action: 'replace' | 'note';
     target_text?: string;
@@ -105,10 +107,10 @@ async function dismissAnnotation(args: {
   });
 }
 
-async function suggestAnnotation(args: { contentId: string; annotationId: string }): Promise<unknown> {
+async function suggestAnnotation(args: { contentId: string; annotationId: string; another?: boolean }): Promise<unknown> {
   return apiFetch(`/api/content/${args.contentId}/annotations/suggest`, {
     method: 'POST',
-    body: JSON.stringify({ annotationId: args.annotationId }),
+    body: JSON.stringify({ annotationId: args.annotationId, ...(args.another ? { another: true } : {}) }),
   });
 }
 
@@ -224,7 +226,7 @@ export default function AnnotationsPanel({ contentId, onReveal, onHumanize, onAp
             onDismiss={(a) => dismiss.mutate({ contentId, annotationId: a.id, source: a.source })}
             applyState={apply}
             dismissState={dismiss}
-            onSuggest={(a) => suggest.mutate({ contentId, annotationId: a.id })}
+            onSuggest={(a, another) => suggest.mutate({ contentId, annotationId: a.id, another })}
             suggestState={suggest}
             onReveal={onReveal ? reveal : undefined}
             onHumanize={onHumanize}
@@ -243,7 +245,7 @@ export default function AnnotationsPanel({ contentId, onReveal, onHumanize, onAp
             onDismiss={(a) => dismiss.mutate({ contentId, annotationId: a.id, source: a.source })}
             applyState={apply}
             dismissState={dismiss}
-            onSuggest={(a) => suggest.mutate({ contentId, annotationId: a.id })}
+            onSuggest={(a, another) => suggest.mutate({ contentId, annotationId: a.id, another })}
             suggestState={suggest}
             onReveal={onReveal ? reveal : undefined}
             onHumanize={onHumanize}
@@ -262,7 +264,7 @@ export default function AnnotationsPanel({ contentId, onReveal, onHumanize, onAp
             onDismiss={(a) => dismiss.mutate({ contentId, annotationId: a.id, source: a.source })}
             applyState={apply}
             dismissState={dismiss}
-            onSuggest={(a) => suggest.mutate({ contentId, annotationId: a.id })}
+            onSuggest={(a, another) => suggest.mutate({ contentId, annotationId: a.id, another })}
             suggestState={suggest}
             onReveal={onReveal ? reveal : undefined}
             onHumanize={onHumanize}
@@ -326,7 +328,7 @@ function SourceSection({
   onDismiss: (a: UnifiedAnnotation) => void;
   applyState: { isPending: boolean; isError: boolean; error: unknown; variables?: { annotationId?: string } };
   dismissState: { isPending: boolean; variables?: { annotationId?: string } };
-  onSuggest: (a: UnifiedAnnotation) => void;
+  onSuggest: (a: UnifiedAnnotation, another?: boolean) => void;
   suggestState: { isPending: boolean; isError: boolean; error: unknown; variables?: { annotationId?: string } };
   onReveal?: (a: UnifiedAnnotation) => void;
   onHumanize?: (text: string, passage: string) => void;
@@ -348,7 +350,15 @@ function SourceSection({
             applyPending={applyState.isPending && applyState.variables?.annotationId === a.id}
             applyError={applyState.isError && applyState.variables?.annotationId === a.id ? (applyState.error as Error)?.message : undefined}
             dismissPending={dismissState.isPending && dismissState.variables?.annotationId === a.id}
-            onSuggest={a.source === 'craft_qa' && a.evidence_quote ? () => onSuggest(a) : undefined}
+            onSuggest={
+              a.source === 'craft_qa' && a.evidence_quote
+                ? (another) => {
+                    // Mark the passage as the rewrite is asked for, so the author sees what it is about.
+                    onReveal?.(a);
+                    onSuggest(a, another);
+                  }
+                : undefined
+            }
             suggestPending={suggestState.isPending && suggestState.variables?.annotationId === a.id}
             suggestError={suggestState.isError && suggestState.variables?.annotationId === a.id ? (suggestState.error as Error)?.message : undefined}
             onReveal={onReveal ? () => onReveal(a) : undefined}
@@ -384,7 +394,7 @@ function AnnotationRow({
   applyPending: boolean;
   applyError?: string;
   dismissPending: boolean;
-  onSuggest?: () => void;
+  onSuggest?: (another?: boolean) => void;
   suggestPending?: boolean;
   suggestError?: string;
   onReveal?: () => void;
@@ -396,7 +406,12 @@ function AnnotationRow({
   // the passage itself, because rewriting a sentence is easier than typing it out again first.
   const [draft, setDraft] = useState<string | null>(null);
   const target = annotation.suggestion?.target_text ?? '';
-  const suggested = annotation.suggestion?.replacement_text ?? '';
+  const alternatives = annotation.alternatives?.length ? annotation.alternatives : annotation.suggestion?.replacement_text ? [annotation.suggestion.replacement_text] : [];
+  // null = the newest wording; a number = the author picked an earlier one.
+  const [pick, setPick] = useState<number | null>(null);
+  useEffect(() => setPick(null), [alternatives.length]);
+  const chosenIdx = pick ?? alternatives.length - 1;
+  const suggested = alternatives[chosenIdx] ?? annotation.suggestion?.replacement_text ?? '';
   const delta = draft !== null ? draft.length - target.length : 0;
 
   const quote = annotation.evidence_quote || target;
@@ -470,7 +485,22 @@ function AnnotationRow({
           )}
           {annotation.suggestion?.action === 'replace' && annotation.suggestion.replacement_text && (
             <div className="mt-2 rounded bg-green-50 px-2 py-1 text-xs text-green-800 dark:bg-green-900/30 dark:text-green-300">
-              Suggested replacement: <span className="font-mono">{annotation.suggestion.replacement_text}</span>
+              {alternatives.length > 1 && (
+                <div className="mb-1 flex flex-wrap items-center gap-1" data-testid="alternatives">
+                  <span className="text-[11px]">Wording:</span>
+                  {alternatives.map((_, i) => (
+                    <button
+                      key={i}
+                      type="button"
+                      onClick={() => setPick(i)}
+                      className={`rounded px-1.5 py-0.5 text-[11px] ${i === chosenIdx ? 'bg-green-700 text-white' : 'bg-green-100 text-green-900 dark:bg-green-900/40 dark:text-green-200'}`}
+                    >
+                      Option {i + 1}
+                    </button>
+                  ))}
+                </div>
+              )}
+              Suggested replacement: <span className="font-mono">{suggested}</span>
               {typeof annotation.suggestion.delta_chars === 'number' && annotation.suggestion.delta_chars !== 0 && (
                 // Say what accepting costs. Every automated repair this engine tried failed by
                 // silently removing prose — whole-chapter rewrites came back at 48-80% of the
@@ -548,7 +578,7 @@ function AnnotationRow({
           {canApply && draft === null && (
             <>
               <button
-                onClick={() => onApply()}
+                onClick={() => onApply(alternatives.length > 1 && chosenIdx !== alternatives.length - 1 ? suggested : undefined)}
                 disabled={applyPending}
                 className="rounded-lg bg-brand-600 px-3 py-1 text-xs font-medium text-white hover:bg-brand-700 disabled:opacity-50"
               >
@@ -573,19 +603,30 @@ function AnnotationRow({
               Open in Humanizer. */}
           {onSuggest && !annotation.suggestion?.replacement_text && (
             <button
-              onClick={onSuggest}
+              onClick={() => onSuggest()}
               disabled={suggestPending}
               className="rounded-lg bg-violet-600 px-3 py-1 text-xs font-medium text-white hover:bg-violet-700 disabled:opacity-50"
             >
               {suggestPending ? 'Writing…' : 'Suggest a change'}
             </button>
           )}
+          {onSuggest && annotation.suggestion?.replacement_text && draft === null && (
+            <button
+              onClick={() => onSuggest(true)}
+              disabled={suggestPending}
+              className="rounded-lg border border-violet-300 px-3 py-1 text-xs text-violet-700 hover:bg-violet-50 disabled:opacity-50 dark:border-violet-700 dark:text-violet-300 dark:hover:bg-violet-950/40"
+              title="Write a different rewrite of the same passage; earlier wordings stay available"
+            >
+              {suggestPending ? 'Writing…' : 'Suggest another'}
+            </button>
+          )}
           <button
             onClick={onDismiss}
             disabled={dismissPending}
+            title="Keep the passage as it is and clear this finding"
             className="rounded-lg border border-gray-300 px-3 py-1 text-xs text-gray-600 hover:bg-gray-50 dark:border-gray-600 dark:text-gray-400 dark:hover:bg-gray-800 disabled:opacity-50"
           >
-            {dismissPending ? '…' : 'Dismiss'}
+            {dismissPending ? '…' : 'Leave alone'}
           </button>
         </div>
       </div>
