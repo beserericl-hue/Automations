@@ -25,7 +25,7 @@ import { addTrackedJob } from '../lib/jobs/job-tracker.js';
 import type { N8nWebhookJob } from '../lib/jobs/types.js';
 import { getCreditCost } from '../services/credit-costs.js';
 import { chargeCredits, refuseIfInsufficient } from '../lib/credit-charge.js';
-import { applyToOutline, bibleCandidates, chapterEntry, resolveProposal, syncLogEntry, type BibleRow, type ProposalInput } from '../lib/canon-sync.js';
+import { applyToOutline, bibleCandidates, fromEngine, chapterEntry, resolveProposal, syncLogEntry, type BibleRow } from '../lib/canon-sync.js';
 import { normalizeOutline, OutlineValidationError, outlineErrorBody } from '../lib/outline-schema.js';
 
 export const contentActionsRouter = Router();
@@ -831,7 +831,7 @@ contentActionsRouter.post('/:id/canon-sync/preview', validateBody(CanonSyncPrevi
     const { finding } = req.body as z.infer<typeof CanonSyncPreviewSchema>;
     const cast = ((outline.characters as { name?: string; description?: string }[] | undefined) ?? []).filter((c) => c?.name);
     const relevant = bibleCandidates(bible, text, String(entry?.beat ?? ''), finding ?? '');
-    const result = await callEngineWriteToolSync<{ ok?: boolean; reason?: string; proposal?: ProposalInput }>('chapter', {
+    const result = await callEngineWriteToolSync<{ ok?: boolean; reason?: string; proposal?: Record<string, unknown> }>('chapter', {
       op: 'sync-canon',
       chapter_text: text,
       chapter_number: chapter.chapter_number,
@@ -846,7 +846,7 @@ contentActionsRouter.post('/:id/canon-sync/preview', validateBody(CanonSyncPrevi
       res.status(422).json({ success: false, error: { code: 'NO_PROPOSAL', message: result.reason || 'The engine could not read the chapter against the outline.' } });
       return;
     }
-    const resolved = resolveProposal(result.proposal, { outline, chapterNumber: chapter.chapter_number, bible });
+    const resolved = resolveProposal(fromEngine(result.proposal), { outline, chapterNumber: chapter.chapter_number, bible });
     res.json({ success: true, data: { proposal: resolved, empty: !resolved.outline && !resolved.characters.length && !resolved.bible.length } });
   } catch (err) {
     logger.error({ err, userId, contentId: req.params.id }, 'content-actions: canon sync preview failed');

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { applyToOutline, bibleCandidates, resolveProposal, type BibleRow } from '../lib/canon-sync.js';
+import { applyToOutline, bibleCandidates, fromEngine, resolveProposal, type BibleRow } from '../lib/canon-sync.js';
 
 const outline = {
   characters: [{ name: 'Maka-Roan', description: 'bone-tender' }, { name: 'Soan' }],
@@ -11,6 +11,13 @@ const bible: BibleRow[] = [
 ];
 
 describe('canon sync', () => {
+  it("reads the engine's flat answer", () => {
+    const p = fromEngine({ summary: 's', outline_beat: 'b', outline_pov_character: 'Yaowana', outline_characters: [{ name: 'Soan' }], bible: [] });
+    expect(p.outline).toMatchObject({ beat: 'b', pov_character: 'Yaowana' });
+    expect(p.characters).toHaveLength(1);
+    expect(fromEngine({ summary: 'nothing' }).outline).toBeNull();
+  });
+
   it('resolves outline and bible edits with the value each replaces', () => {
     const r = resolveProposal(
       {
