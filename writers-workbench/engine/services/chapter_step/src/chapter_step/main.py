@@ -6847,6 +6847,10 @@ async def _op_suggest_passage_fix(payload: dict) -> dict:
     fix = str(payload.get("fix") or "").strip()[:800]
     before = str(payload.get("before") or "").strip()[-1200:]
     after = str(payload.get("after") or "").strip()[:1200]
+    avoid_raw = payload.get("avoid")
+    avoid = (
+        [str(a).strip()[:2500] for a in avoid_raw if str(a).strip()] if isinstance(avoid_raw, list) else []
+    )
     roster_text = ""
     project_id = str(payload.get("project_id") or "")
     if project_id:
@@ -6876,6 +6880,12 @@ async def _op_suggest_passage_fix(payload: dict) -> dict:
         f"THE PASSAGE TO REWRITE:\n{passage}\n\n"
         f"TEXT JUST AFTER THE PASSAGE:\n{after}…"
     )
+    if avoid:
+        offered = "\n\n".join(f"VERSION {i + 1}:\n{a}" for i, a in enumerate(avoid))
+        prompt += (
+            "\n\nWORDINGS ALREADY OFFERED (the author wants a genuinely different approach, not a light "
+            f"rephrase of these):\n{offered}"
+        )
     reason = "the rewrite could not be produced"
     for attempt in range(2):
         try:

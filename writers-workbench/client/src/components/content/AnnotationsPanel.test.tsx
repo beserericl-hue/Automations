@@ -251,6 +251,30 @@ describe('a finding whose passage has been rewritten', () => {
   });
 });
 
+describe('choosing between wordings', () => {
+  const TWO = { ...ANNOTATION, alternatives: ['First wording.', 'Second wording.'], suggestion: { ...ANNOTATION.suggestion, replacement_text: 'Second wording.' } };
+  it('offers each earlier wording, applies the one picked, and can ask for another', async () => {
+    mockFetch.mockImplementation(async (path: string) =>
+      path.endsWith('/annotations') ? ({ ...RESPONSE, annotations: [TWO] } as never) : ({ success: true } as never),
+    );
+    renderWithProviders(<AnnotationsPanel contentId="c1" onReveal={() => 'exact'} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Option 1' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Apply Fix' }));
+    await waitFor(() => expect(appliedBody().replacementText).toBe('First wording.'));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Suggest another' }));
+    await waitFor(() => {
+      const call = mockFetch.mock.calls.find(([p]) => String(p).endsWith('/annotations/suggest'));
+      expect(call).toBeTruthy();
+      expect(JSON.parse(String((call![1] as { body: string }).body)).another).toBe(true);
+    });
+  });
+  it('lets the author leave the passage alone', async () => {
+    renderWithProviders(<AnnotationsPanel contentId="c1" />);
+    expect(await screen.findByRole('button', { name: 'Leave alone' })).toBeInTheDocument();
+  });
+});
+
 describe('a finding with no suggested wording', () => {
   const BARE = { ...ANNOTATION, id: 'craft_qa:ch7:3', suggestion: { action: 'note' as const } };
 

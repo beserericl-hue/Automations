@@ -107,6 +107,8 @@ interface UnifiedAnnotation {
   evidence_quote: string | null;
   evidence_context: string | null;
   chapter_number: number | null;
+  /** Wordings offered so far for the passage, oldest first. */
+  alternatives?: string[];
   suggestion?: {
     action: 'replace' | 'note';
     target_text?: string; // exact text to replace
@@ -223,6 +225,25 @@ export function replacementForSpan(replacement: string, spanText: string): strin
 }
 
 /**
+ * The paragraph a finding is about, when the report did not pin one.
+ *
+ * Some findings arrive with a problem that quotes the offending sentence ("The sentence 'She had been
+ * looking at this bluff for seven years' opens a paragraph that...") but no stored quote, so there was
+ * nothing to highlight and no way to ask for a rewrite. The quoted sentence is looked up in the chapter
+ * and the paragraph holding it becomes the passage. Null when the problem quotes nothing findable.
+ */
+export function passageFromProblem(chapterText: string, problem: string): string | null {
+  const flatChapter = plainText(chapterText);
+  const quoted = [...problem.matchAll(/['\u2018"\u201C]([^'\u2019"\u201D]{20,400})['\u2019"\u201D]/g)].map((m) => plainText(m[1]));
+  const sentence = quoted.find((q) => flatChapter.includes(q));
+  if (!sentence) return null;
+  const blocks = chapterText.split(/(?:<\/p>|\n\s*\n)/i).map((b) => plainText(b)).filter(Boolean);
+  const para = blocks.find((b) => b.includes(sentence));
+  const passage = para ?? sentence;
+  return passage.split(' ').length > 600 ? sentence : passage;
+}
+
+/**
  * Build the craft-Q/A annotations for a chapter from `metadata.craft_findings`.
  *
  * Shared by the GET and the apply handler so a finding can never be listed with one target span and
@@ -242,9 +263,11 @@ export function buildCraftAnnotations(
   const out: UnifiedAnnotation[] = [];
   for (const f of findings) {
     const dimension = (f.dimension as string | undefined) || 'craft';
-    const quote = (f.quote as string | undefined) || null;
+    const storedQuote = (f.quote as string | undefined) || null;
     const replacement = (f.replacement as string | undefined) || null;
     const problem = (f.problem as string | undefined) || '';
+    // A finding with no pinned passage is pinned here, from the sentence its problem quotes.
+    const quote = storedQuote || passageFromProblem(chapterText, problem);
     const fix = (f.fix as string | undefined) || '';
     // The engine stores a quote only after finding it in the chapter (`anchor_findings`), so a quote
     // that is no longer there means the passage has been rewritten since — by Apply, the Humanizer
@@ -254,11 +277,11 @@ export function buildCraftAnnotations(
     // "Still there" is judged on the words, not the bytes: once the editor saves, the chapter is HTML,
     // and an italic phrase or a paragraph break inside the quote would otherwise read as a rewrite.
     const present = Boolean(anchored) || Boolean(quote && plainText(chapterText).includes(plainText(quote)));
-    const resolved = Boolean(quote) && !present;
+    const resolved = Boolean(storedQuote) && !present;
     const label = CRAFT_DIMENSION_LABELS[dimension] || dimension;
     // Keyed on the quote whether or not it is still there, so the finding keeps one id as it moves
     // from open to fixed.
-    const aid = buildAnnotationId('craft_qa', chapterNumber, quote || `${dimension}:${problem}`, dimension);
+    const aid = buildAnnotationId('craft_qa', chapterNumber, storedQuote || `${dimension}:${problem}`, dimension);
     out.push({
       id: aid,
       source: 'craft_qa',
@@ -280,6 +303,8 @@ export function buildCraftAnnotations(
           : { action: 'note' },
       dismissed: dismissed.has(aid),
       ...(resolved ? { resolved: true } : {}),
+      // Every wording offered so far for this passage, newest last, so the author can choose between them.
+      alternatives: Array.isArray(f.replacements) ? (f.replacements as unknown[]).filter((x): x is string => typeof x === 'string') : replacement ? [replacement] : [],
       raw: f,
     });
   }
@@ -652,7 +677,7 @@ contentActionsRouter.post(
   },
 );
 
-const SuggestAnnotationSchema = z.object({ annotationId: z.string().min(1) });
+const SuggestAnnotationSchema = z.object({ annotationId: z.string().min(1), another: z.boolean().optional() });
 
 /**
  * @openapi
@@ -676,7 +701,7 @@ contentActionsRouter.post(
       return;
     }
     const { id } = req.params;
-    const { annotationId } = req.body as z.infer<typeof SuggestAnnotationSchema>;
+    const { annotationId, another } = req.body as z.infer<typeof SuggestAnnotationSchema>;
     try {
       const supabase = getSupabaseAdmin();
       const { data: chapter } = await supabase
@@ -714,6 +739,8 @@ contentActionsRouter.post(
         passage: flatQuote,
         problem: String(raw.problem ?? annotation.message),
         fix: String(raw.fix ?? ''),
+        // "Suggest another": the wordings already offered, so the next one takes a different approach.
+        avoid: another ? (annotation.alternatives ?? []).slice(-4) : undefined,
         before,
         after,
         project_id: chapter.project_id ?? undefined,
@@ -729,9 +756,14 @@ contentActionsRouter.post(
       const block = (meta.craft_findings as Record<string, unknown> | undefined) || {};
       const findings = (Array.isArray(block.findings) ? block.findings : []).map((f) => {
         const row = f as Record<string, unknown>;
-        return row.quote === quote && (row.dimension ?? 'craft') === (raw.dimension ?? 'craft')
-          ? { ...row, replacement: result.text, replacement_by: 'suggest-passage-fix' }
-          : f;
+        const same =
+          (row.dimension ?? 'craft') === (raw.dimension ?? 'craft') &&
+          (row.quote ? row.quote === quote : !raw.quote && String(row.problem ?? '') === String(raw.problem ?? ''));
+        if (!same) return f;
+        const history = Array.isArray(row.replacements) ? (row.replacements as string[]) : row.replacement ? [String(row.replacement)] : [];
+        const replacements = [...history.filter((h) => h !== result.text), result.text].slice(-5);
+        // The pinned passage is kept too, so a finding that had none now has one to highlight and apply to.
+        return { ...row, quote, replacement: result.text, replacements, replacement_by: 'suggest-passage-fix' };
       });
       await supabase
         .from('published_content_v2')
