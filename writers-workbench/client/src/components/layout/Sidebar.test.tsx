@@ -17,15 +17,17 @@ vi.mock('../../contexts/UserContext', async (importOriginal) => ({
 }));
 
 vi.mock('../../config/supabase', () => {
-  const chain = (): Record<string, unknown> => {
+  const chain = (table: string): Record<string, unknown> => {
     const c: Record<string, unknown> = {};
-    for (const m of ['select', 'eq', 'is', 'in', 'order', 'limit']) c[m] = () => c;
-    c.then = (resolve: (v: unknown) => unknown) => Promise.resolve(resolve({ data: ROWS, error: null, count: 37 }));
+    for (const m of ['select', 'eq', 'is', 'in', 'not', 'order', 'limit']) c[m] = () => c;
+    // Chapter p5 was edited after every project row was last touched.
+    const data = table === 'published_content_v2' ? [{ project_id: 'p5', updated_at: '2026-12-14T00:00:00Z' }] : ROWS;
+    c.then = (resolve: (v: unknown) => unknown) => Promise.resolve(resolve({ data, error: null, count: 37 }));
     return c;
   };
   return {
     supabase: {
-      from: () => chain(),
+      from: (t: string) => chain(t),
       auth: {
         getSession: () => Promise.resolve({ data: { session: null } }),
         onAuthStateChange: () => ({ data: { subscription: { unsubscribe: vi.fn() } } }),
@@ -41,5 +43,12 @@ describe('Sidebar My Projects', () => {
     expect(within(header).getByText('37')).toBeInTheDocument();
     expect(screen.getAllByRole('link', { name: /^Project \d+$/ })).toHaveLength(37);
     expect(screen.getByRole('link', { name: /All Projects \(37\)/ })).toBeInTheDocument();
+  });
+
+  it('lists the project whose chapter was edited most recently first', async () => {
+    renderWithProviders(<Sidebar open onToggle={() => {}} />);
+    await screen.findByRole('button', { name: /My Projects\s*37/ });
+    const first = screen.getAllByRole('link', { name: /^Project \d+$/ })[0];
+    expect(first).toHaveTextContent('Project 5');
   });
 });
