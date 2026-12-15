@@ -6729,9 +6729,15 @@ async def _op_sync_canon(payload: dict) -> dict:
     words = text.split()
     if len(words) > 16000:
         text = " ".join(words[:16000])
-    outline_ch = payload.get("outline_chapter") if isinstance(payload.get("outline_chapter"), dict) else {}
-    cast = payload.get("outline_characters") if isinstance(payload.get("outline_characters"), list) else []
-    bible = payload.get("bible") if isinstance(payload.get("bible"), list) else []
+    outline_ch: dict[str, Any] = payload.get("outline_chapter") or {}
+    if not isinstance(outline_ch, dict):
+        outline_ch = {}
+    cast: list[Any] = payload.get("outline_characters") or []
+    if not isinstance(cast, list):
+        cast = []
+    bible: list[Any] = payload.get("bible") or []
+    if not isinstance(bible, list):
+        bible = []
     finding = str(payload.get("finding") or "").strip()[:1500]
     from writer_engine.config import get_settings
 
