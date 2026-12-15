@@ -65,8 +65,7 @@ export default function CanonSync({ contentId, finding, onDone }: { contentId: s
       setDone(`${d.outline_changed ? 'Outline updated' : 'Outline unchanged'}; ${d.bible_written} story bible ${d.bible_written === 1 ? 'entry' : 'entries'} written.`);
       setProposal(null);
       void queryClient.invalidateQueries({ predicate: (q) => q.queryKey.some((k) => typeof k === 'string' && /outline|bible|project/i.test(k)) });
-      // Leave the confirmation readable before the finding it answered clears from the list.
-      setTimeout(onDone, 2500);
+      onDone();
     },
   });
 
@@ -89,7 +88,14 @@ export default function CanonSync({ contentId, finding, onDone }: { contentId: s
     })),
   });
 
-  if (done) return <p className="mt-1 text-[11px] text-green-700 dark:text-green-400" data-testid="canon-sync-done">{done}</p>;
+  if (done) {
+    return (
+      <p className="mt-1 text-xs text-green-700 dark:text-green-400" data-testid="canon-sync-done">
+        {done}{' '}
+        <button type="button" className="underline" onClick={() => { setDone(null); setProposal(null); }}>Check again</button>
+      </p>
+    );
+  }
 
   if (!proposal) {
     return (
