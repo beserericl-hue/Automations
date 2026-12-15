@@ -114,6 +114,29 @@ async function suggestAnnotation(args: { contentId: string; annotationId: string
   });
 }
 
+/** Chapter-level "the manuscript is the source of truth" action. Always first, whatever the findings say. */
+function CanonSyncBar({ contentId, annotations, onDismiss }: {
+  contentId: string;
+  annotations: UnifiedAnnotation[];
+  onDismiss: (a: UnifiedAnnotation) => void;
+}) {
+  const [round, setRound] = useState(0);
+  const mismatch = annotations.find((a) => isOutlineMismatch(a.message));
+  return (
+    <div className="border-b border-gray-200 bg-emerald-50/40 px-4 pb-3 pt-1 dark:border-gray-700 dark:bg-emerald-950/10" data-testid="canon-sync-bar">
+      <CanonSync
+        key={round}
+        contentId={contentId}
+        finding={mismatch?.message ?? ''}
+        onDone={() => {
+          if (mismatch && !mismatch.dismissed && !mismatch.resolved) onDismiss(mismatch);
+          setRound((r) => r + 1);
+        }}
+      />
+    </div>
+  );
+}
+
 export default function AnnotationsPanel({ contentId, onReveal, onHumanize, onApplied }: AnnotationsPanelProps) {
   const queryClient = useQueryClient();
   // Which finding the manuscript is currently showing, and how well its quote matched.
@@ -179,6 +202,9 @@ export default function AnnotationsPanel({ contentId, onReveal, onHumanize, onAp
   if (active.length === 0) {
     return (
       <div className="space-y-2">
+        <div className="overflow-hidden rounded-lg border border-gray-200 dark:border-gray-700">
+          <CanonSyncBar contentId={contentId} annotations={data.annotations} onDismiss={(a) => dismiss.mutate({ contentId, annotationId: a.id, source: a.source })} />
+        </div>
         <div className="rounded-lg border border-gray-200 px-4 py-3 text-sm text-gray-500 dark:border-gray-700">
           {fixed.length
             ? 'Every finding in this chapter’s report has been dealt with.'
@@ -214,6 +240,8 @@ export default function AnnotationsPanel({ contentId, onReveal, onHumanize, onAp
         </span>
       </div>
 
+      <CanonSyncBar contentId={contentId} annotations={data.annotations} onDismiss={(a) => dismiss.mutate({ contentId, annotationId: a.id, source: a.source })} />
+
       <div className="divide-y divide-gray-100 dark:divide-gray-800">
         {driftAnnotations.length > 0 && (
           <SourceSection
@@ -231,7 +259,6 @@ export default function AnnotationsPanel({ contentId, onReveal, onHumanize, onAp
             onReveal={onReveal ? reveal : undefined}
             onHumanize={onHumanize}
             shown={shown}
-            contentId={contentId}
           />
         )}
         {craftAnnotations.length > 0 && (
@@ -250,7 +277,6 @@ export default function AnnotationsPanel({ contentId, onReveal, onHumanize, onAp
             onReveal={onReveal ? reveal : undefined}
             onHumanize={onHumanize}
             shown={shown}
-            contentId={contentId}
           />
         )}
         {genreAnnotations.length > 0 && (
@@ -269,7 +295,6 @@ export default function AnnotationsPanel({ contentId, onReveal, onHumanize, onAp
             onReveal={onReveal ? reveal : undefined}
             onHumanize={onHumanize}
             shown={shown}
-            contentId={contentId}
           />
         )}
       </div>
@@ -318,9 +343,7 @@ function SourceSection({
   onReveal,
   onHumanize,
   shown,
-  contentId,
 }: {
-  contentId: string;
   title: string;
   description: string;
   annotations: UnifiedAnnotation[];
@@ -364,7 +387,6 @@ function SourceSection({
             onReveal={onReveal ? () => onReveal(a) : undefined}
             onHumanize={onHumanize}
             revealed={shown?.id === a.id ? shown.result : null}
-            contentId={contentId}
           />
         ))}
       </ul>
@@ -385,9 +407,7 @@ function AnnotationRow({
   onReveal,
   onHumanize,
   revealed,
-  contentId,
 }: {
-  contentId: string;
   annotation: UnifiedAnnotation;
   onApply: (replacementText?: string) => void;
   onDismiss: () => void;
@@ -568,9 +588,6 @@ function AnnotationRow({
           )}
           {applyError && (
             <p className="mt-1 text-xs text-red-500">{applyError}</p>
-          )}
-          {isOutlineMismatch(annotation.message) && (
-            <CanonSync contentId={contentId} finding={annotation.message} onDone={onDismiss} />
           )}
           {suggestError && <p className="mt-1 text-xs text-red-500">{suggestError}</p>}
         </div>
