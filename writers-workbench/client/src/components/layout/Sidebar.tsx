@@ -58,7 +58,26 @@ export default function Sidebar({ open, onToggle }: SidebarProps) {
         .limit(200);
       if (error) throw error;
       const rows = (data ?? []) as SidebarProject[];
-      return { rows, total: count ?? rows.length };
+      // Editing a chapter changes the chapter, not the project row, so the project's own date lags behind the
+      // work. The list is ordered by the latest change to the project OR any of its content.
+      const { data: recent } = await supabase
+        .from('published_content_v2')
+        .select('project_id, updated_at')
+        .eq('user_id', userId!)
+        .is('deleted_at', null)
+        .not('project_id', 'is', null)
+        .order('updated_at', { ascending: false })
+        .limit(300);
+      const touched = new Map<string, string>();
+      for (const r of (recent ?? []) as { project_id: string; updated_at: string }[]) {
+        if (!touched.has(r.project_id)) touched.set(r.project_id, r.updated_at);
+      }
+      const latest = (p: SidebarProject) => {
+        const c = touched.get(p.id);
+        return c && c > p.updated_at ? c : p.updated_at;
+      };
+      const sorted = [...rows].sort((a, b) => (latest(a) < latest(b) ? 1 : latest(a) > latest(b) ? -1 : 0));
+      return { rows: sorted, total: count ?? rows.length };
     },
     enabled: !!userId,
     staleTime: 30_000,

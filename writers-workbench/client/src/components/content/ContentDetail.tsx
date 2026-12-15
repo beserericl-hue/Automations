@@ -124,6 +124,7 @@ export default function ContentDetail() {
     onSuccess: () => {
       setSaveStatus('saved');
       queryClient.invalidateQueries({ queryKey: ['content-detail', id] });
+      queryClient.invalidateQueries({ queryKey: ['sidebar-projects'] });
       // Each save snapshots a new content_versions_v2 row — refresh the Version History list too, else
       // the panel shows a stale (cached) version list until a full page reload.
       queryClient.invalidateQueries({ queryKey: ['content-versions', id] });
