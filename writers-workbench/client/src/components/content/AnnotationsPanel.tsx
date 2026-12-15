@@ -120,17 +120,14 @@ function CanonSyncBar({ contentId, annotations, onDismiss }: {
   annotations: UnifiedAnnotation[];
   onDismiss: (a: UnifiedAnnotation) => void;
 }) {
-  const [round, setRound] = useState(0);
   const mismatch = annotations.find((a) => isOutlineMismatch(a.message));
   return (
     <div className="border-b border-gray-200 bg-emerald-50/40 px-4 pb-3 pt-1 dark:border-gray-700 dark:bg-emerald-950/10" data-testid="canon-sync-bar">
       <CanonSync
-        key={round}
         contentId={contentId}
         finding={mismatch?.message ?? ''}
         onDone={() => {
           if (mismatch && !mismatch.dismissed && !mismatch.resolved) onDismiss(mismatch);
-          setRound((r) => r + 1);
         }}
       />
     </div>
@@ -199,28 +196,16 @@ export default function AnnotationsPanel({ contentId, onReveal, onHumanize, onAp
 
   const active = data.annotations.filter((a) => !a.dismissed && !a.resolved);
   const fixed = data.annotations.filter((a) => !a.dismissed && a.resolved);
-  if (active.length === 0) {
-    return (
-      <div className="space-y-2">
-        <div className="overflow-hidden rounded-lg border border-gray-200 dark:border-gray-700">
-          <CanonSyncBar contentId={contentId} annotations={data.annotations} onDismiss={(a) => dismiss.mutate({ contentId, annotationId: a.id, source: a.source })} />
-        </div>
-        <div className="rounded-lg border border-gray-200 px-4 py-3 text-sm text-gray-500 dark:border-gray-700">
-          {fixed.length
-            ? 'Every finding in this chapter’s report has been dealt with.'
-            : 'No active review annotations for this chapter. Run the Q/A check from the Q/A tab, or a genre evaluation or character-drift scan from the chat, to populate.'}
-        </div>
-        <FixedList fixed={fixed} />
-      </div>
-    );
-  }
-
   // Group by source for stable ordering: drift_scan first (concrete fixes),
   // craft_qa second (the common case — pacing and prose, with a suggested replacement),
   // genre_eval last (craft suggestions).
   const driftAnnotations = active.filter((a) => a.source === 'drift_scan');
   const craftAnnotations = active.filter((a) => a.source === 'craft_qa');
   const genreAnnotations = active.filter((a) => a.source === 'genre_eval');
+
+  const bar = (
+    <CanonSyncBar contentId={contentId} annotations={data.annotations} onDismiss={(a) => dismiss.mutate({ contentId, annotationId: a.id, source: a.source })} />
+  );
 
   return (
     <div className="rounded-lg border border-gray-200 dark:border-gray-700 overflow-hidden">
@@ -240,7 +225,15 @@ export default function AnnotationsPanel({ contentId, onReveal, onHumanize, onAp
         </span>
       </div>
 
-      <CanonSyncBar contentId={contentId} annotations={data.annotations} onDismiss={(a) => dismiss.mutate({ contentId, annotationId: a.id, source: a.source })} />
+      {bar}
+
+      {active.length === 0 && (
+        <div className="px-4 py-3 text-sm text-gray-500">
+          {fixed.length
+            ? 'Every finding in this chapter’s report has been dealt with.'
+            : 'No active review annotations for this chapter. Run the Q/A check from the Q/A tab, or a genre evaluation or character-drift scan from the chat, to populate.'}
+        </div>
+      )}
 
       <div className="divide-y divide-gray-100 dark:divide-gray-800">
         {driftAnnotations.length > 0 && (
