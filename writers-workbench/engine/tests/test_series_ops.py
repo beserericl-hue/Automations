@@ -16,6 +16,8 @@ from chapter_step import main as M
 
 from writer_engine.schemas.chapter import (
     BookEndingDraft,
+    CanonBibleEntry,
+    CanonSync,
     CodaPlan,
     ContinuityFindings,
     RecapDraft,
@@ -1174,6 +1176,46 @@ class TestSuggestPassageFix:
     def test_empty_passage_is_refused(self) -> None:
         out = asyncio.run(M._op_suggest_passage_fix({"passage": "  "}))
         assert out["ok"] is False
+
+
+class TestSyncCanon:
+    def run(self, **extra: Any) -> dict:
+        base = {"chapter_text": "Yaowana met Soan at the river.", "chapter_number": 17}
+        return asyncio.run(M._op_sync_canon({**base, **extra}))
+
+    def test_returns_the_proposal_with_the_chapters_names_and_no_em_dashes(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(M, "get_router", lambda service=None: object())
+        prompts = answer(
+            monkeypatch,
+            CanonSync(
+                summary="POV is Yaowana",
+                outline_beat="Yaowana meets Soan \u2014 a trader.",
+                outline_pov_character="Yaowana",
+                bible=[
+                    CanonBibleEntry(
+                        action="update",
+                        entry_type="character",
+                        name="Maka-Roan",
+                        new_name="Yaowana",
+                        reason="x",
+                    )
+                ],
+            ),
+        )
+        out = self.run(
+            outline_chapter={"beat": "Maka-Roan meets a trader", "pov_character": "Maka-Roan"},
+            finding="beat names Maka-Roan but the chapter uses Yaowana",
+        )
+        assert out["ok"] is True
+        assert out["proposal"]["outline_pov_character"] == "Yaowana"
+        assert "\u2014" not in out["proposal"]["outline_beat"]
+        assert out["proposal"]["bible"][0]["new_name"] == "Yaowana"
+        assert "SOURCE OF TRUTH" in prompts[0] or "Maka-Roan meets a trader" in prompts[0]
+
+    def test_no_text_is_refused(self) -> None:
+        assert asyncio.run(M._op_sync_canon({"chapter_text": " "}))["ok"] is False
 
 
 class TestRecommendCliffhangers:

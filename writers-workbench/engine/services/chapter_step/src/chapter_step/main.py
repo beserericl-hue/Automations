@@ -32,6 +32,7 @@ from writer_engine.schemas.chapter import (
     BioOnly,
     BookEndingDraft,
     BookMarketing,
+    CanonSync,
     ChapterCraftQa,
     CliffhangerOptions,
     CodaPlan,
@@ -6713,6 +6714,91 @@ PASSAGE_FIX_MIN_RATIO = 0.6
 PASSAGE_FIX_MAX_RATIO = 1.5
 
 
+async def _op_sync_canon(payload: dict) -> dict:
+    """Propose the outline and story bible changes that make them agree with a chapter's text.
+
+    The manuscript has been edited by a human and is now the source of truth, but the outline's beat
+    for the chapter, its cast and the story bible still describe the draft that was written before.
+    A review finding says so ("the beat names Maka-Roan, the chapter says Yaowana"). This reads the
+    chapter against the chapter's outline entry, the outline cast and the bible entries it touches and
+    returns the minimal edits. Nothing is saved here: the Workbench shows them and the author chooses.
+    """
+    text = str(payload.get("chapter_text") or "").strip()
+    if not text:
+        return {"ok": False, "reason": "There is no chapter text to read."}
+    words = text.split()
+    if len(words) > 16000:
+        text = " ".join(words[:16000])
+    outline_ch: dict[str, Any] = payload.get("outline_chapter") or {}
+    if not isinstance(outline_ch, dict):
+        outline_ch = {}
+    cast: list[Any] = payload.get("outline_characters") or []
+    if not isinstance(cast, list):
+        cast = []
+    bible: list[Any] = payload.get("bible") or []
+    if not isinstance(bible, list):
+        bible = []
+    finding = str(payload.get("finding") or "").strip()[:1500]
+    from writer_engine.config import get_settings
+
+    cast_text = "\n".join(
+        f"- {c.get('name') or ''!s}: {str(c.get('description') or '')[:300]}"
+        for c in cast[:60]
+        if isinstance(c, dict)
+    )
+    bible_text = "\n".join(
+        f"- [{b.get('entry_type') or ''!s}] {b.get('name') or ''!s}: {str(b.get('description') or '')[:400]}"
+        for b in bible[:80]
+        if isinstance(b, dict)
+    )
+    system = (
+        "You are the continuity editor of a novel. A human editor has revised the manuscript, and the manuscript "
+        "is now the SOURCE OF TRUTH. The outline and the story bible must be corrected to agree with it, never the "
+        "other way round. Read the chapter, then list ONLY the changes needed so that: the chapter's outline beat "
+        "describes what the chapter actually does and who is in it (names, point-of-view character, what happens, "
+        "in the same register and length as the existing beat); outline cast entries use the names and facts the "
+        "chapter uses; story bible entries use the chapter's names and facts, or are added when the chapter "
+        "introduces a person, place or thing that matters and has no entry. Rules: change nothing the chapter does "
+        "not contradict or add to; never invent a fact the chapter does not state; keep unrelated sentences of a "
+        "description exactly as they are; for a renamed character set new_name and keep the old facts; leave a "
+        "field empty when it needs no change; entry_type is one of character, place, object, concept, event; "
+        "action is 'update' for an entry that exists in the list given and 'add' for one that does not. No em dashes. "
+        "Reply with strict JSON."
+    )
+    prompt = (
+        f"THE REVIEW FINDING THAT RAISED THIS: {finding or '(none)'}\n\n"
+        f"OUTLINE ENTRY FOR THIS CHAPTER:\n"
+        f"title: {outline_ch.get('title', '')}\npov_character: {outline_ch.get('pov_character', '')}\n"
+        f"beat: {outline_ch.get('beat', '')}\n\n"
+        f"OUTLINE CAST:\n{cast_text or '(none)'}\n\n"
+        f"STORY BIBLE ENTRIES THAT MAY BE AFFECTED:\n{bible_text or '(none)'}\n\n"
+        f"THE CHAPTER (chapter {payload.get('chapter_number', '')}), AS NOW EDITED:\n{text}"
+    )
+    router = get_router(service=STEP_NAME)
+    try:
+        out, _resp = await complete_structured(
+            router,
+            provider="anthropic",
+            model=get_settings().model_default,
+            system=system,
+            prompt=prompt,
+            schema=CanonSync,
+            max_tokens=4096,
+        )
+    except ProviderNotRegistered:
+        return {"ok": False, "reason": "No writing model is available on this server."}
+    except ValueError as exc:
+        return {"ok": False, "reason": f"The model's answer could not be read ({str(exc)[:80]})."}
+    proposal = out.model_dump()
+    for k in ("summary", "outline_title", "outline_beat", "outline_pov_character", "outline_reason"):
+        proposal[k] = _strip_em_dashes(str(proposal.get(k) or "").strip())
+    for c in proposal["outline_characters"]:
+        c["description"] = _strip_em_dashes(str(c.get("description") or "").strip())
+    for b in proposal["bible"]:
+        b["description"] = _strip_em_dashes(str(b.get("description") or "").strip())
+    return {"ok": True, "proposal": proposal}
+
+
 async def _op_suggest_passage_fix(payload: dict) -> dict:
     """Write a replacement for ONE quoted passage that answers ONE review finding.
 
@@ -6968,6 +7054,7 @@ OPS = {
     "short-story": _op_short_story,
     "humanize-passage": _op_humanize_passage,
     "suggest-passage-fix": _op_suggest_passage_fix,
+    "sync-canon": _op_sync_canon,
     "recommend-cliffhangers": _op_recommend_cliffhangers,
 }
 

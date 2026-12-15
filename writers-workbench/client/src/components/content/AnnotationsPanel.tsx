@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import CanonSync, { isOutlineMismatch } from './CanonSync';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiFetch } from '../../lib/api';
 import { aiTells, summarizeTells } from '../../lib/aiTells';
@@ -228,6 +229,7 @@ export default function AnnotationsPanel({ contentId, onReveal, onHumanize, onAp
             onReveal={onReveal ? reveal : undefined}
             onHumanize={onHumanize}
             shown={shown}
+            contentId={contentId}
           />
         )}
         {craftAnnotations.length > 0 && (
@@ -246,6 +248,7 @@ export default function AnnotationsPanel({ contentId, onReveal, onHumanize, onAp
             onReveal={onReveal ? reveal : undefined}
             onHumanize={onHumanize}
             shown={shown}
+            contentId={contentId}
           />
         )}
         {genreAnnotations.length > 0 && (
@@ -264,6 +267,7 @@ export default function AnnotationsPanel({ contentId, onReveal, onHumanize, onAp
             onReveal={onReveal ? reveal : undefined}
             onHumanize={onHumanize}
             shown={shown}
+            contentId={contentId}
           />
         )}
       </div>
@@ -312,7 +316,9 @@ function SourceSection({
   onReveal,
   onHumanize,
   shown,
+  contentId,
 }: {
+  contentId: string;
   title: string;
   description: string;
   annotations: UnifiedAnnotation[];
@@ -348,6 +354,7 @@ function SourceSection({
             onReveal={onReveal ? () => onReveal(a) : undefined}
             onHumanize={onHumanize}
             revealed={shown?.id === a.id ? shown.result : null}
+            contentId={contentId}
           />
         ))}
       </ul>
@@ -368,7 +375,9 @@ function AnnotationRow({
   onReveal,
   onHumanize,
   revealed,
+  contentId,
 }: {
+  contentId: string;
   annotation: UnifiedAnnotation;
   onApply: (replacementText?: string) => void;
   onDismiss: () => void;
@@ -529,6 +538,9 @@ function AnnotationRow({
           )}
           {applyError && (
             <p className="mt-1 text-xs text-red-500">{applyError}</p>
+          )}
+          {isOutlineMismatch(annotation.message) && (
+            <CanonSync contentId={contentId} finding={annotation.message} onDone={onDismiss} />
           )}
           {suggestError && <p className="mt-1 text-xs text-red-500">{suggestError}</p>}
         </div>

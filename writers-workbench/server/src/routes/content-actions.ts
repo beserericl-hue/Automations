@@ -25,6 +25,8 @@ import { addTrackedJob } from '../lib/jobs/job-tracker.js';
 import type { N8nWebhookJob } from '../lib/jobs/types.js';
 import { getCreditCost } from '../services/credit-costs.js';
 import { chargeCredits, refuseIfInsufficient } from '../lib/credit-charge.js';
+import { applyToOutline, bibleCandidates, chapterEntry, resolveProposal, syncLogEntry, type BibleRow, type ProposalInput } from '../lib/canon-sync.js';
+import { normalizeOutline, OutlineValidationError, outlineErrorBody } from '../lib/outline-schema.js';
 
 export const contentActionsRouter = Router();
 
@@ -743,6 +745,198 @@ contentActionsRouter.post(
     }
   },
 );
+
+
+// ---------------------------------------------------------------------------
+// Canon sync: the manuscript is the source of truth, so the outline and story bible follow it.
+// ---------------------------------------------------------------------------
+
+const CanonProposalSchema = z.object({
+  summary: z.string().max(2000).optional(),
+  outline: z
+    .object({ title: z.string().max(400).optional(), beat: z.string().max(6000).optional(), pov_character: z.string().max(400).optional(), reason: z.string().max(600).optional() })
+    .nullable()
+    .optional(),
+  characters: z
+    .array(z.object({ name: z.string().max(200), new_name: z.string().max(200).optional(), description: z.string().max(4000).optional(), reason: z.string().max(600).optional() }))
+    .max(60)
+    .optional(),
+  bible: z
+    .array(
+      z.object({
+        action: z.string().max(10).optional(),
+        entry_type: z.string().max(20).optional(),
+        name: z.string().max(300),
+        new_name: z.string().max(300).optional(),
+        description: z.string().max(5000).optional(),
+        reason: z.string().max(600).optional(),
+      }),
+    )
+    .max(80)
+    .optional(),
+});
+const CanonSyncPreviewSchema = z.object({ finding: z.string().max(3000).optional() });
+const CanonSyncApplySchema = z.object({ proposal: CanonProposalSchema });
+
+async function loadCanonContext(userId: string, contentId: string) {
+  const supabase = getSupabaseAdmin();
+  const { data: chapter } = await supabase
+    .from('published_content_v2')
+    .select('id, project_id, chapter_number, title, content_text')
+    .eq('id', contentId)
+    .eq('user_id', userId)
+    .is('deleted_at', null)
+    .maybeSingle();
+  if (!chapter || !chapter.project_id) return null;
+  const { data: project } = await supabase
+    .from('writing_projects_v2')
+    .select('id, outline')
+    .eq('id', chapter.project_id)
+    .eq('user_id', userId)
+    .maybeSingle();
+  if (!project) return null;
+  const { data: bible } = await supabase
+    .from('story_bible_v2')
+    .select('id, name, entry_type, description')
+    .eq('project_id', chapter.project_id)
+    .is('deleted_at', null)
+    .limit(5000);
+  return { chapter, project, bible: (bible ?? []) as BibleRow[] };
+}
+
+/**
+ * @openapi
+ * /content/{id}/canon-sync/preview:
+ *   post:
+ *     tags: [Content]
+ *     summary: Propose the outline and story bible changes that make them agree with this chapter
+ *     description: Nothing is saved. Every proposed change is checked against the stored records and returned with the value it would replace.
+ */
+contentActionsRouter.post('/:id/canon-sync/preview', validateBody(CanonSyncPreviewSchema), async (req: Request, res: Response) => {
+  const userId = req.userId;
+  if (!userId) {
+    res.status(401).json({ success: false, error: { code: 'UNAUTHORIZED' } });
+    return;
+  }
+  try {
+    const ctx = await loadCanonContext(userId, String(req.params.id));
+    if (!ctx) {
+      res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'This chapter is not in a project.' } });
+      return;
+    }
+    const { chapter, project, bible } = ctx;
+    const outline = (project.outline ?? {}) as Record<string, unknown>;
+    const entry = chapterEntry(outline, chapter.chapter_number);
+    const text = plainText((chapter.content_text as string | null) ?? '');
+    const { finding } = req.body as z.infer<typeof CanonSyncPreviewSchema>;
+    const cast = ((outline.characters as { name?: string; description?: string }[] | undefined) ?? []).filter((c) => c?.name);
+    const relevant = bibleCandidates(bible, text, String(entry?.beat ?? ''), finding ?? '');
+    const result = await callEngineWriteToolSync<{ ok?: boolean; reason?: string; proposal?: ProposalInput }>('chapter', {
+      op: 'sync-canon',
+      chapter_text: text,
+      chapter_number: chapter.chapter_number,
+      outline_chapter: entry ? { title: entry.title, beat: entry.beat, pov_character: entry.pov_character } : {},
+      outline_characters: cast.filter((c) => text.includes(String(c.name)) || String(entry?.beat ?? '').includes(String(c.name))).slice(0, 60),
+      bible: relevant,
+      finding,
+      project_id: chapter.project_id,
+      user_id: userId,
+    });
+    if (!result.ok || !result.proposal) {
+      res.status(422).json({ success: false, error: { code: 'NO_PROPOSAL', message: result.reason || 'The engine could not read the chapter against the outline.' } });
+      return;
+    }
+    const resolved = resolveProposal(result.proposal, { outline, chapterNumber: chapter.chapter_number, bible });
+    res.json({ success: true, data: { proposal: resolved, empty: !resolved.outline && !resolved.characters.length && !resolved.bible.length } });
+  } catch (err) {
+    logger.error({ err, userId, contentId: req.params.id }, 'content-actions: canon sync preview failed');
+    res.status(500).json({ success: false, error: { code: 'CANON_SYNC_FAILED', message: err instanceof Error ? err.message : 'Could not compare the chapter with the outline' } });
+  }
+});
+
+/**
+ * @openapi
+ * /content/{id}/canon-sync/apply:
+ *   post:
+ *     tags: [Content]
+ *     summary: Write the confirmed outline and story bible changes
+ *     description: Re-checks each change against the stored records, records what it replaced under the outline's `_canon_sync` log, then writes.
+ */
+contentActionsRouter.post('/:id/canon-sync/apply', validateBody(CanonSyncApplySchema), async (req: Request, res: Response) => {
+  const userId = req.userId;
+  if (!userId) {
+    res.status(401).json({ success: false, error: { code: 'UNAUTHORIZED' } });
+    return;
+  }
+  try {
+    const ctx = await loadCanonContext(userId, String(req.params.id));
+    if (!ctx) {
+      res.status(404).json({ success: false, error: { code: 'NOT_FOUND' } });
+      return;
+    }
+    const { chapter, project, bible } = ctx;
+    const supabase = getSupabaseAdmin();
+    const outline = (project.outline ?? {}) as Record<string, unknown>;
+    const resolved = resolveProposal((req.body as z.infer<typeof CanonSyncApplySchema>).proposal, {
+      outline,
+      chapterNumber: chapter.chapter_number,
+      bible,
+    });
+    const now = new Date().toISOString();
+
+    let nextOutline = applyToOutline(outline, chapter.chapter_number, resolved);
+    const log = Array.isArray(outline._canon_sync) ? (outline._canon_sync as unknown[]) : [];
+    nextOutline = { ...nextOutline, _canon_sync: [...log, syncLogEntry(chapter.chapter_number, resolved, now)].slice(-30) };
+    let validOutline: Record<string, unknown>;
+    try {
+      validOutline = normalizeOutline(nextOutline);
+    } catch (err) {
+      if (err instanceof OutlineValidationError) {
+        res.status(422).json(outlineErrorBody(err));
+        return;
+      }
+      throw err;
+    }
+    const outlineChanged = Boolean(resolved.outline || resolved.characters.length);
+    if (outlineChanged) {
+      const { error } = await supabase
+        .from('writing_projects_v2')
+        .update({ outline: validOutline, updated_at: now })
+        .eq('id', project.id)
+        .eq('user_id', userId);
+      if (error) throw error;
+    }
+
+    let bibleWritten = 0;
+    for (const b of resolved.bible) {
+      if (b.action === 'update' && b.id) {
+        const patch: Record<string, unknown> = { updated_at: now };
+        if (b.new_name) patch.name = b.new_name;
+        if (b.description) patch.description = b.description.to;
+        const { error } = await supabase.from('story_bible_v2').update(patch).eq('id', b.id).eq('project_id', project.id);
+        if (error) throw error;
+        bibleWritten += 1;
+      } else if (b.action === 'add' && b.description) {
+        const { error } = await supabase.from('story_bible_v2').insert({
+          user_id: userId,
+          project_id: project.id,
+          entry_type: b.entry_type,
+          name: b.name,
+          description: b.description.to,
+          chapter_introduced: chapter.chapter_number,
+          last_chapter_seen: chapter.chapter_number,
+        });
+        if (error) throw error;
+        bibleWritten += 1;
+      }
+    }
+    logger.info({ userId, contentId: chapter.id, outlineChanged, bibleWritten }, 'content-actions: canon synced to manuscript');
+    res.json({ success: true, data: { outline_changed: outlineChanged, bible_written: bibleWritten, skipped: resolved.skipped } });
+  } catch (err) {
+    logger.error({ err, userId, contentId: req.params.id }, 'content-actions: canon sync apply failed');
+    res.status(500).json({ success: false, error: { code: 'CANON_SYNC_FAILED', message: err instanceof Error ? err.message : 'Could not update the outline and story bible' } });
+  }
+});
 
 /**
  * @openapi
