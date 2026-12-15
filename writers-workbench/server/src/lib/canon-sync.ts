@@ -77,6 +77,20 @@ export function bibleCandidates(rows: BibleRow[], ...haystacks: string[]): Bible
     .slice(0, 80);
 }
 
+/** The engine answers in a flat shape (`outline_beat`, `outline_characters`); the rest of this file works in the nested one. */
+export function fromEngine(raw: Record<string, unknown>): ProposalInput {
+  const str = (v: unknown) => (typeof v === 'string' ? v : '');
+  const hasOutline = ['outline_title', 'outline_beat', 'outline_pov_character'].some((k) => str(raw[k]).trim());
+  return {
+    summary: str(raw.summary),
+    outline: hasOutline
+      ? { title: str(raw.outline_title), beat: str(raw.outline_beat), pov_character: str(raw.outline_pov_character), reason: str(raw.outline_reason) }
+      : null,
+    characters: (Array.isArray(raw.outline_characters) ? raw.outline_characters : []) as ProposalInput['characters'],
+    bible: (Array.isArray(raw.bible) ? raw.bible : []) as ProposalInput['bible'],
+  };
+}
+
 export function resolveProposal(
   input: ProposalInput,
   ctx: { outline: Outline | null; chapterNumber: number | null; bible: BibleRow[] },
