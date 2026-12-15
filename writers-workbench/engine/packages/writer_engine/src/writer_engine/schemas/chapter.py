@@ -686,6 +686,44 @@ class PassageRewrite(BaseModel):
     text: str = ""
 
 
+class CanonOutlineCharacter(BaseModel):
+    """A change to a cast member already in the outline."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    name: str = ""
+    new_name: str = ""
+    description: str = ""
+    reason: str = ""
+
+
+class CanonBibleEntry(BaseModel):
+    """A story bible entry to bring in line with the manuscript (or to add)."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    action: str = "update"
+    entry_type: str = "character"
+    name: str = ""
+    new_name: str = ""
+    description: str = ""
+    reason: str = ""
+
+
+class CanonSync(BaseModel):
+    """What the outline and story bible must change so they agree with a chapter the author has settled."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    summary: str = ""
+    outline_title: str = ""
+    outline_beat: str = ""
+    outline_pov_character: str = ""
+    outline_reason: str = ""
+    outline_characters: list[CanonOutlineCharacter] = Field(default_factory=list)
+    bible: list[CanonBibleEntry] = Field(default_factory=list)
+
+
 class CliffhangerOption(BaseModel):
     """One way to end a book so the reader needs the next one."""
 
