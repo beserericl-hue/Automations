@@ -1214,6 +1214,13 @@ class TestSyncCanon:
         assert out["proposal"]["bible"][0]["new_name"] == "Yaowana"
         assert "SOURCE OF TRUTH" in prompts[0] or "Maka-Roan meets a trader" in prompts[0]
 
+    def test_an_answer_in_the_wrong_keys_is_asked_for_again(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(M, "get_router", lambda service=None: object())
+        prompts = answer(monkeypatch, CanonSync(), CanonSync(summary="Nothing to change"))
+        out = self.run()
+        assert out["ok"] is True
+        assert len(prompts) == 2 and "wrong keys" in prompts[1]
+
     def test_no_text_is_refused(self) -> None:
         assert asyncio.run(M._op_sync_canon({"chapter_text": " "}))["ok"] is False
 

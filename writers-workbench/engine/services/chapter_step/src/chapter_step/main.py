@@ -6763,7 +6763,14 @@ async def _op_sync_canon(payload: dict) -> dict:
         "description exactly as they are; for a renamed character set new_name and keep the old facts; leave a "
         "field empty when it needs no change; entry_type is one of character, place, object, concept, event; "
         "action is 'update' for an entry that exists in the list given and 'add' for one that does not. No em dashes. "
-        "Reply with strict JSON."
+        "Reply with strict JSON using EXACTLY these keys: "
+        '{"summary": one or two sentences saying what disagrees and what you changed (never empty; write '
+        '"Nothing to change" when so), "outline_title": "", "outline_beat": the corrected beat or "", '
+        '"outline_pov_character": the corrected value or "", "outline_reason": "", '
+        '"outline_characters": [{"name": existing outline cast name, "new_name": "", "description": '
+        'corrected full description or "", "reason": ""}], '
+        '"bible": [{"action": "update" or "add", "entry_type": "character", "name": existing or new name, '
+        '"new_name": "", "description": corrected full description or "", "reason": ""}]}.'
     )
     prompt = (
         f"THE REVIEW FINDING THAT RAISED THIS: {finding or '(none)'}\n\n"
@@ -6789,6 +6796,23 @@ async def _op_sync_canon(payload: dict) -> dict:
         return {"ok": False, "reason": "No writing model is available on this server."}
     except ValueError as exc:
         return {"ok": False, "reason": f"The model's answer could not be read ({str(exc)[:80]})."}
+    if not out.summary.strip():
+        # A reply in other keys parses to an all-empty object (unknown keys are ignored). Ask once more.
+        try:
+            out, _resp = await complete_structured(
+                router,
+                provider="anthropic",
+                model=get_settings().model_default,
+                system=system,
+                prompt=prompt
+                + "\n\nYour previous reply used the wrong keys or left summary empty. Use exactly the keys given.",
+                schema=CanonSync,
+                max_tokens=4096,
+            )
+        except ValueError as exc:
+            return {"ok": False, "reason": f"The model's answer could not be read ({str(exc)[:80]})."}
+        if not out.summary.strip():
+            return {"ok": False, "reason": "The model's answer could not be read. Try again."}
     proposal = out.model_dump()
     for k in ("summary", "outline_title", "outline_beat", "outline_pov_character", "outline_reason"):
         proposal[k] = _strip_em_dashes(str(proposal.get(k) or "").strip())
