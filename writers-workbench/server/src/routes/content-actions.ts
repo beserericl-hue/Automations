@@ -846,6 +846,7 @@ contentActionsRouter.post('/:id/canon-sync/preview', validateBody(CanonSyncPrevi
       res.status(422).json({ success: false, error: { code: 'NO_PROPOSAL', message: result.reason || 'The engine could not read the chapter against the outline.' } });
       return;
     }
+    logger.info({ contentId: chapter.id, keys: Object.keys(result.proposal), raw: JSON.stringify(result.proposal).slice(0, 1500) }, 'content-actions: canon sync proposal from engine');
     const resolved = resolveProposal(fromEngine(result.proposal), { outline, chapterNumber: chapter.chapter_number, bible });
     res.json({ success: true, data: { proposal: resolved, empty: !resolved.outline && !resolved.characters.length && !resolved.bible.length } });
   } catch (err) {
