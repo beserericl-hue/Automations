@@ -1,0 +1,46 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import CoverDesigner from './CoverDesigner';
+
+const apiFetch = vi.fn();
+vi.mock('../../lib/api', () => ({ apiFetch: (...a: unknown[]) => apiFetch(...a) }));
+
+function setup(onSave = vi.fn()) {
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <CoverDesigner projectId="p1" books={[{ index: 1, title: 'Book' }]} isbns={{}} isbnsHardcover={{}} designedInExports={false} saving={false} onSave={onSave} />
+    </QueryClientProvider>,
+  );
+  return onSave;
+}
+
+describe('CoverDesigner', () => {
+  beforeEach(() => apiFetch.mockReset());
+
+  it('names formats by publisher and asks for the chosen one', async () => {
+    apiFetch.mockResolvedValue({
+      data: {
+        format: 'paperback', volume: 1, page_count: 300, isbn: null, notes: ['No ISBN entered'],
+        front: { url: 'http://x/front.png', width_px: 1800, height_px: 2700 },
+        wrap: { url: 'http://x/wrap.png', width_in: 12.9, height_in: 9.25, spine_in: 0.75, dpi: 300, spine_has_text: true },
+      },
+    });
+    setup();
+    expect(screen.getByRole('option', { name: /Amazon KDP paperback/ })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Design cover' }));
+    await waitFor(() => screen.getByTestId('cover-design-result'));
+    expect(JSON.parse(apiFetch.mock.calls[0][1].body)).toEqual({ format: 'paperback', volume: 1 });
+    expect(screen.getByAltText('Front cover')).toBeTruthy();
+    expect(screen.getByAltText(/Full wrap/)).toBeTruthy();
+    expect(screen.getByText('No ISBN entered')).toBeTruthy();
+  });
+
+  it('hides the ISBN box for Kindle and saves the toggle', () => {
+    const onSave = setup();
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'ebook' } });
+    expect(screen.queryByPlaceholderText(/978/)).toBeNull();
+    fireEvent.click(screen.getByRole('checkbox'));
+    expect(onSave).toHaveBeenCalledWith({ cover_style: 'designed' });
+  });
+});

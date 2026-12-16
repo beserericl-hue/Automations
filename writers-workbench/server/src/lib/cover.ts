@@ -31,6 +31,7 @@ import { readFileSync } from 'fs';
 import { dirname, join } from 'path';
 import { fileURLToPath } from 'url';
 import { logger } from './logger.js';
+import { ean13Bars, isbn13Digits } from './barcode.js';
 
 /** The ebook jacket's exact pixel size. Exported so a caller can validate what it was handed
  *  rather than assume it — the fallback path returns raw art at an unknown size. */
@@ -471,6 +472,9 @@ export interface CoverWrapOptions {
   seriesLine?: string;
   /** Dust-jacket flap copy: the front flap carries the description, the back flap the author. */
   flaps?: { front?: string; back?: string };
+  /** This format's own ISBN-13. A valid one is drawn as a barcode in KDP's reserved corner; without
+   *  one the corner is left clear, which is what KDP and the printers stamp their own onto. */
+  isbn?: string;
 }
 
 export interface CoverWrapResult {
@@ -670,9 +674,27 @@ export async function composeCoverWrap(opts: CoverWrapOptions): Promise<CoverWra
       }
     }
 
+    // The ISBN barcode: a white block in the reserved corner, bars, then the number underneath.
+    let barcodeSvg = '';
+    const digits = isbn13Digits(opts.isbn ?? '');
+    if (digits) {
+      const bw = px(BARCODE_W_IN);
+      const bh = px(BARCODE_H_IN);
+      const bx = px(spineLeftIn) - px(SAFE_MARGIN_IN) - bw;
+      const by = H - px(L.edgeIn + SAFE_MARGIN_IN) - bh;
+      const { svg, barBottom } = ean13Bars(digits, bx, by, bw, bh);
+      const label = `ISBN ${digits.slice(0, 3)}-${digits.slice(3, 4)}-${digits.slice(4, 10)}-${digits.slice(10, 12)}-${digits.slice(12)}`;
+      const bf = newFontInstance() ?? font;
+      const bs = Math.round(bh * 0.13);
+      const lw = [...label].reduce((a, c) => a + bf.getAdvanceWidth(c, bs), 0);
+      const d = lineToPaths(bf, label, bx + (bw - lw) / 2, barBottom + bs * 1.25, bs).join(' ');
+      barcodeSvg = svg + (d ? `<path d="${d}" fill="#000000"/>` : '');
+    }
+
     const overlay = Buffer.from(
       `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}">` +
         `<rect width="${W}" height="${H}" fill="none"/>` +
+        barcodeSvg +
         (paths.length ? `<path d="${paths.join(' ')}" fill="${INK}"/>` : '') +
         spineSvg +
         '</svg>',

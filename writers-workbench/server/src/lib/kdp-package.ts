@@ -65,6 +65,8 @@ export interface PackageSettings {
   paper: PaperStock;
   publisher: string;
   isbns: Record<string, string>;
+  isbns_hardcover?: Record<string, string>;
+  cover_style?: 'art' | 'designed';
   dedication: string;
   epigraph: string;
   epigraph_attribution: string;
@@ -435,6 +437,7 @@ export async function buildKdpPackage(opts: BuildPackageOptions): Promise<Packag
         paper,
         blurb: marketing?.back_cover || marketing?.blurb || undefined,
         authorBio: bio || undefined,
+        isbn: isbn || undefined,
         ...wrapTitling(opts.title, volume),
       });
       if (wrap) {
