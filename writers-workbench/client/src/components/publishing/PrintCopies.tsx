@@ -108,7 +108,19 @@ export function printStatusLabel(status: string): string {
   return PRINT_STATUS_LABELS[status] ?? status.replace(/_/g, ' ').toLowerCase().replace(/^./, (c) => c.toUpperCase());
 }
 
-export default function PrintCopies({ projectId, volumeCount }: { projectId: string; volumeCount: number }) {
+interface Recipient {
+  id: string;
+  address: typeof EMPTY_ADDRESS;
+  quantity: number;
+  options: ShippingOption[] | null;
+  tier: string;
+}
+
+function newRecipient(): Recipient {
+  return { id: Math.random().toString(36).slice(2), address: { ...EMPTY_ADDRESS }, quantity: 1, options: null, tier: '' };
+}
+
+export default function PrintCopies({ projectId, volumeCount, designed = false }: { projectId: string; volumeCount: number; designed?: boolean }) {
   const queryClient = useQueryClient();
   const { addToast } = useToast();
   const ordersKey = ['print-orders', projectId] as const;
@@ -126,10 +138,19 @@ export default function PrintCopies({ projectId, volumeCount }: { projectId: str
   const [edition, setEdition] = useState('softcover_matte');
   const [volume, setVolume] = useState(1);
   const [draft, setDraft] = useState<PrintOrder | null>(null);
-  const [address, setAddress] = useState(EMPTY_ADDRESS);
-  const [quantity, setQuantity] = useState(1);
-  const [options, setOptions] = useState<ShippingOption[] | null>(null);
-  const [tier, setTier] = useState('');
+  const [recipients, setRecipients] = useState<Recipient[]>([newRecipient()]);
+  const [showTest, setShowTest] = useState(false);
+
+  const patchRecipient = (id: string, patch: Partial<Recipient>) =>
+    setRecipients((rs) => rs.map((r) => (r.id === id ? { ...r, ...patch } : r)));
+  /** A different edition or book is a different set of files, so the old build no longer applies. */
+  const pick = (fn: () => void) => { fn(); setDraft(null); setRecipients((rs) => rs.map((r) => ({ ...r, options: null, tier: '' }))); };
+
+  const destinationOf = (r: Recipient) => {
+    const d: Record<string, string> = {};
+    for (const [k, v] of Object.entries(r.address)) if (v.trim()) d[k] = v.trim();
+    return d;
+  };
 
   const prepare = useMutation({
     mutationFn: async () =>
@@ -139,51 +160,58 @@ export default function PrintCopies({ projectId, volumeCount }: { projectId: str
           body: JSON.stringify({ edition, volume_index: volumeCount > 1 ? volume : null }),
         })
       ).data!.order,
-    onSuccess: (o) => {
-      setDraft(o);
-      setOptions(null);
-      setTier('');
+    onError: (err) => addToast(messageOf(err), 'error'),
+  });
+
+  const shippingFor = async (orderId: string, r: Recipient): Promise<ShippingOption[]> =>
+    (
+      await apiFetch<ApiEnvelope<{ options: ShippingOption[] }>>(`/api/print/orders/${orderId}/shipping`, {
+        method: 'POST',
+        body: JSON.stringify({ destination: destinationOf(r), quantity: r.quantity }),
+      })
+    ).data!.options;
+
+  /** Step 3: build the files once, then ask RPI what shipping costs to each person. */
+  const price = useMutation({
+    mutationFn: async () => {
+      const d = draft ?? (await prepare.mutateAsync());
+      const out: Record<string, ShippingOption[]> = {};
+      for (const r of recipients) out[r.id] = await shippingFor(d.id, r);
+      return { d, out };
+    },
+    onSuccess: ({ d, out }) => {
+      setDraft(d);
+      setRecipients((rs) => rs.map((r) => ({ ...r, options: out[r.id] ?? null, tier: out[r.id]?.[0]?.methodClassification ?? '' })));
       void queryClient.invalidateQueries({ queryKey: ordersKey });
     },
     onError: (err) => addToast(messageOf(err), 'error'),
   });
 
-  const destination = () => {
-    const d: Record<string, string> = {};
-    for (const [k, v] of Object.entries(address)) if (v.trim()) d[k] = v.trim();
-    return d;
-  };
-
-  const shipping = useMutation({
-    mutationFn: async () =>
-      (
-        await apiFetch<ApiEnvelope<{ options: ShippingOption[] }>>(`/api/print/orders/${draft!.id}/shipping`, {
-          method: 'POST',
-          body: JSON.stringify({ destination: destination(), quantity }),
-        })
-      ).data!.options,
-    onSuccess: (o) => {
-      setOptions(o);
-      setTier(o[0]?.methodClassification ?? '');
-    },
-    onError: (err) => addToast(messageOf(err), 'error'),
-  });
-
+  /** One order per person. The first uses the built files; each other gets its own copy of them. */
   const submit = useMutation({
-    mutationFn: async () =>
-      (
-        await apiFetch<ApiEnvelope<{ order: PrintOrder }>>(`/api/print/orders/${draft!.id}/submit`, {
+    mutationFn: async () => {
+      let n = 0;
+      for (const [i, r] of recipients.entries()) {
+        let id = draft!.id;
+        if (i > 0) id = (await apiFetch<ApiEnvelope<{ order: PrintOrder }>>(`/api/print/orders/${draft!.id}/duplicate`, { method: 'POST' })).data!.order.id;
+        await apiFetch(`/api/print/orders/${id}/submit`, {
           method: 'POST',
-          body: JSON.stringify({ destination: destination(), quantity, shipping_classification: tier }),
-        })
-      ).data!.order,
-    onSuccess: () => {
-      addToast('Order placed with RPI Print', 'success');
+          body: JSON.stringify({ destination: destinationOf(r), quantity: r.quantity, shipping_classification: r.tier }),
+        });
+        n += 1;
+      }
+      return n;
+    },
+    onSuccess: (n) => {
+      addToast(n === 1 ? 'Order placed with RPI Print' : `${n} orders placed with RPI Print`, 'success');
       setDraft(null);
-      setOptions(null);
+      setRecipients([newRecipient()]);
       void queryClient.invalidateQueries({ queryKey: ordersKey });
     },
-    onError: (err) => addToast(messageOf(err), 'error'),
+    onError: (err) => {
+      addToast(messageOf(err), 'error');
+      void queryClient.invalidateQueries({ queryKey: ordersKey });
+    },
   });
 
   const act = useMutation({
@@ -200,17 +228,27 @@ export default function PrintCopies({ projectId, volumeCount }: { projectId: str
   });
 
   if (!info) return null;
-  const chosen = options?.find((o) => o.methodClassification === tier);
   const unit = draft?.quote?.unit_price;
-  const placed = (orders ?? []).filter((o) => o.status !== 'DRAFT');
+  const priced = recipients.every((r) => r.options?.length && r.tier);
+  const lines = recipients.map((r) => {
+    const ship = r.options?.find((o) => o.methodClassification === r.tier)?.price ?? 0;
+    return { r, ship, total: unit != null ? unit * r.quantity + ship : null };
+  });
+  const grand = unit != null && priced ? lines.reduce((a, l) => a + (l.total ?? 0), 0) : null;
+  const copies = recipients.reduce((a, r) => a + r.quantity, 0);
+  const complete = recipients.every((r) => r.address.name.trim() && r.address.address1.trim() && r.address.city.trim() && r.address.regionCode.trim() && r.address.postal.trim());
+  const allPlaced = (orders ?? []).filter((o) => o.status !== 'DRAFT');
+  const placed = allPlaced.filter((o) => showTest || o.mode !== 'sandbox' || info.mode === 'sandbox');
+  const hiddenTests = allPlaced.length - placed.length;
+  const inputCls = 'mt-0.5 block w-full rounded border border-gray-300 px-2 py-1 text-sm dark:border-gray-700 dark:bg-gray-800 dark:text-white';
 
   return (
-    <div className="rounded-lg border border-gray-200 bg-white p-4 space-y-4 dark:border-gray-800 dark:bg-gray-900">
+    <div className="rounded-lg border border-gray-200 bg-white p-4 space-y-5 dark:border-gray-800 dark:bg-gray-900">
       <div>
         <h2 className="text-sm font-semibold text-gray-900 dark:text-white">Print copies</h2>
         <p className="mt-0.5 text-xs text-gray-500 dark:text-gray-400">
           Printed and shipped by RPI Print: a proof, or copies for reviewers and events. 6×9″, black-and-white
-          interior.
+          interior. Three steps below.
         </p>
       </div>
 
@@ -235,198 +273,219 @@ export default function PrintCopies({ projectId, volumeCount }: { projectId: str
 
       {/* 1. Edition */}
       <fieldset className="space-y-2">
-        <legend className="text-xs font-medium text-gray-700 dark:text-gray-300">Edition</legend>
-        <div className="flex flex-wrap gap-2">
+        <legend className="text-xs font-semibold text-gray-800 dark:text-gray-200">1. Which edition?</legend>
+        <div className="flex flex-wrap gap-2" role="radiogroup" aria-label="Edition">
           {info.editions.map((e) => (
             <label
               key={e.key}
               className={`cursor-pointer rounded-lg border px-3 py-2 text-xs ${
                 edition === e.key
                   ? 'border-brand-500 bg-brand-50 text-brand-800 dark:bg-brand-950/40 dark:text-brand-200'
-                  : 'border-gray-300 text-gray-600 dark:border-gray-600 dark:text-gray-400'
+                  : 'border-gray-300 text-gray-600 hover:border-gray-400 dark:border-gray-600 dark:text-gray-400'
               }`}
             >
-              <input
-                type="radio"
-                name="print-edition"
-                className="sr-only"
-                checked={edition === e.key}
-                onChange={() => setEdition(e.key)}
-              />
-              {e.label}
+              <input type="radio" name="print-edition" className="sr-only" checked={edition === e.key} onChange={() => pick(() => setEdition(e.key))} />
+              <span className="block font-medium">{edition === e.key ? '✓ ' : ''}{e.label}</span>
+              <span className="block text-[11px] text-gray-500">{e.outside === 'jacket' ? 'hardcover with a printed jacket' : e.key.startsWith('hardcover') ? 'case-bound hardcover' : 'paperback'}</span>
             </label>
           ))}
         </div>
         {volumeCount > 1 ? (
           <label className="block text-xs text-gray-600 dark:text-gray-400">
-            Book{' '}
+            Which book of the series?{' '}
             <select
+              aria-label="Book"
               value={volume}
-              onChange={(e) => setVolume(Number(e.target.value))}
+              onChange={(e) => pick(() => setVolume(Number(e.target.value)))}
               className="ml-1 rounded border border-gray-300 px-2 py-1 text-xs dark:border-gray-700 dark:bg-gray-800 dark:text-white"
             >
               {Array.from({ length: volumeCount }, (_, i) => i + 1).map((i) => (
-                <option key={i} value={i}>
-                  {i}
-                </option>
+                <option key={i} value={i}>Book {i}</option>
               ))}
             </select>
           </label>
         ) : null}
+        <p className="text-[11px] text-gray-500" data-testid="print-cover-source">
+          {designed ? 'Cover: the designed cover (drawn by the app, no AI).' : 'Cover: the picture chosen from the Art gallery. To print the designed cover, choose it under Cover above.'}
+        </p>
+      </fieldset>
+
+      {/* 2. Recipients */}
+      <fieldset className="space-y-3">
+        <legend className="text-xs font-semibold text-gray-800 dark:text-gray-200">2. Who should get a copy?</legend>
+        <p className="text-[11px] text-gray-500">One person per card, with how many copies they get. For three reviewers, add three people with 1 copy each. Each person is a separate order, shipped to them.</p>
+        {recipients.map((r, idx) => (
+          <div key={r.id} data-testid="print-recipient" className="space-y-2 rounded-lg border border-gray-200 p-3 dark:border-gray-700">
+            <div className="flex items-center justify-between text-xs font-medium text-gray-700 dark:text-gray-300">
+              <span>Person {idx + 1}</span>
+              {recipients.length > 1 ? (
+                <button type="button" className="text-red-600 hover:underline" onClick={() => setRecipients((rs) => rs.filter((x) => x.id !== r.id))}>Remove</button>
+              ) : null}
+            </div>
+            <div className="grid gap-2 sm:grid-cols-2">
+              {(
+                [
+                  ['name', 'Name'],
+                  ['address1', 'Street address'],
+                  ['address2', 'Apartment, suite (optional)'],
+                  ['city', 'City'],
+                  ['regionCode', 'State or province (e.g. MD)'],
+                  ['postal', 'ZIP or postal code'],
+                  ['phone', 'Phone (optional; some carriers need it)'],
+                  ['email', 'Email (optional)'],
+                ] as const
+              ).map(([k, label]) => (
+                <label key={k} className="text-xs text-gray-600 dark:text-gray-400">
+                  {label}
+                  <input
+                    aria-label={`${label}${recipients.length > 1 ? ` (person ${idx + 1})` : ''}`}
+                    value={r.address[k]}
+                    onChange={(e) => patchRecipient(r.id, { address: { ...r.address, [k]: e.target.value }, options: null, tier: '' })}
+                    className={inputCls}
+                  />
+                </label>
+              ))}
+              <label className="text-xs text-gray-600 dark:text-gray-400">
+                Country
+                <select
+                  aria-label={`Country${recipients.length > 1 ? ` (person ${idx + 1})` : ''}`}
+                  value={r.address.country}
+                  onChange={(e) => patchRecipient(r.id, { address: { ...r.address, country: e.target.value }, options: null, tier: '' })}
+                  className={inputCls}
+                >
+                  <option value="US">United States</option>
+                  <option value="CA">Canada</option>
+                </select>
+              </label>
+              <label className="text-xs text-gray-600 dark:text-gray-400">
+                Copies for this person
+                <input
+                  aria-label={`Copies${recipients.length > 1 ? ` (person ${idx + 1})` : ''}`}
+                  type="number"
+                  min={1}
+                  max={100}
+                  value={r.quantity}
+                  onChange={(e) => patchRecipient(r.id, { quantity: Math.max(1, Math.min(100, Number(e.target.value) || 1)), options: null, tier: '' })}
+                  className={inputCls}
+                />
+              </label>
+            </div>
+          </div>
+        ))}
         <button
-          onClick={() => prepare.mutate()}
-          disabled={prepare.isPending || !info.configured}
-          className="rounded-lg bg-brand-600 px-4 py-2 text-sm font-medium text-white hover:bg-brand-700 disabled:opacity-50"
+          type="button"
+          onClick={() => setRecipients((rs) => [...rs, newRecipient()])}
+          className="rounded-lg border border-dashed border-gray-400 px-3 py-1.5 text-xs text-gray-700 hover:bg-gray-50 dark:border-gray-600 dark:text-gray-300 dark:hover:bg-gray-800"
         >
-          {prepare.isPending ? 'Building the interior and cover…' : 'Build the print files'}
+          + Add another person
         </button>
       </fieldset>
 
-      {draft ? (
-        <div data-testid="print-draft" className="space-y-3 rounded-lg border border-gray-200 p-3 dark:border-gray-700">
-          <p className="text-sm text-gray-800 dark:text-gray-200">
-            {draft.edition_label} · {draft.page_count} pages
-            {draft.rpi_page_count !== draft.page_count ? ` (printed as ${draft.rpi_page_count})` : ''}
-            {draft.spine_in != null ? ` · spine ${draft.spine_in.toFixed(3)}″` : ''}
-            {' · '}
-            {unit != null ? `${money(unit)} a copy before shipping` : null}
-          </p>
-          {draft.quote?.price_error ? (
-            <p className="text-xs text-red-700 dark:text-red-400">
-              RPI would not price it: {draft.quote.price_error}. Is this edition added on the Products page of the
-              RPI dashboard?
+      {/* 3. Price and place */}
+      <fieldset className="space-y-3">
+        <legend className="text-xs font-semibold text-gray-800 dark:text-gray-200">3. Check the price, then place the order</legend>
+        <button
+          onClick={() => price.mutate()}
+          disabled={price.isPending || !info.configured || !complete}
+          className="rounded-lg bg-brand-600 px-4 py-2 text-sm font-medium text-white hover:bg-brand-700 disabled:opacity-50"
+        >
+          {price.isPending ? (draft ? 'Asking RPI for shipping prices…' : 'Building the interior and cover…') : draft ? 'Refresh shipping prices' : 'Build the books and get prices'}
+        </button>
+        {!complete ? <p className="text-[11px] text-gray-500">Fill in name, street, city, state and ZIP for each person first.</p> : null}
+
+        {draft ? (
+          <div data-testid="print-draft" className="space-y-3 rounded-lg border border-gray-200 p-3 dark:border-gray-700">
+            <p className="text-sm text-gray-800 dark:text-gray-200">
+              {draft.edition_label} · {draft.page_count} pages
+              {draft.rpi_page_count !== draft.page_count ? ` (printed as ${draft.rpi_page_count})` : ''}
+              {draft.spine_in != null ? ` · spine ${draft.spine_in.toFixed(3)}″` : ''}
+              {' · '}
+              {unit != null ? `${money(unit)} a copy before shipping` : null}
             </p>
-          ) : null}
-          {draft.files?.preview ? (
-            <img src={draft.files.preview} alt={`${draft.edition_label}: back, spine and front`} className="w-full rounded" />
-          ) : null}
-          <p className="text-xs">
-            {draft.files?.interior ? (
-              <a className="text-brand-600 hover:underline" href={draft.files.interior} target="_blank" rel="noreferrer">
-                Interior PDF
-              </a>
+            {draft.quote?.price_error ? (
+              <p className="text-xs text-red-700 dark:text-red-400">
+                RPI would not price it: {draft.quote.price_error}. Is this edition added on the Products page of the
+                RPI dashboard (in {info.mode} mode)?
+              </p>
             ) : null}
-            {draft.files?.outside ? (
-              <>
-                {' · '}
-                <a className="text-brand-600 hover:underline" href={draft.files.outside} target="_blank" rel="noreferrer">
-                  {draft.edition === 'hardcover_jacket' ? 'Dust jacket PDF' : 'Cover PDF'}
+            {draft.files?.preview ? (
+              <img src={draft.files.preview} alt={`${draft.edition_label}: back, spine and front`} className="w-full rounded" />
+            ) : null}
+            <p className="text-xs">
+              {draft.files?.interior ? (
+                <a className="text-brand-600 hover:underline" href={draft.files.interior} target="_blank" rel="noreferrer">
+                  Interior PDF
                 </a>
-              </>
-            ) : null}
-            {' · '}
-            <button className="text-gray-500 hover:underline" onClick={() => act.mutate({ id: draft.id, what: 'discard' })}>
-              Discard
-            </button>
-          </p>
-
-          {/* 2. Address */}
-          <div className="grid gap-2 sm:grid-cols-2">
-            {(
-              [
-                ['name', 'Name'],
-                ['address1', 'Street address'],
-                ['address2', 'Apartment, suite (optional)'],
-                ['city', 'City'],
-                ['regionCode', 'State or province (e.g. MD)'],
-                ['postal', 'ZIP or postal code'],
-                ['phone', 'Phone (optional; some carriers need it)'],
-                ['email', 'Email (optional)'],
-              ] as const
-            ).map(([k, label]) => (
-              <label key={k} className="text-xs text-gray-600 dark:text-gray-400">
-                {label}
-                <input
-                  aria-label={label}
-                  value={address[k]}
-                  onChange={(e) => {
-                    setAddress({ ...address, [k]: e.target.value });
-                    setOptions(null);
-                  }}
-                  className="mt-0.5 block w-full rounded border border-gray-300 px-2 py-1 text-sm dark:border-gray-700 dark:bg-gray-800 dark:text-white"
-                />
-              </label>
-            ))}
-            <label className="text-xs text-gray-600 dark:text-gray-400">
-              Country
-              <select
-                aria-label="Country"
-                value={address.country}
-                onChange={(e) => setAddress({ ...address, country: e.target.value })}
-                className="mt-0.5 block w-full rounded border border-gray-300 px-2 py-1 text-sm dark:border-gray-700 dark:bg-gray-800 dark:text-white"
-              >
-                <option value="US">United States</option>
-                <option value="CA">Canada</option>
-              </select>
-            </label>
-            <label className="text-xs text-gray-600 dark:text-gray-400">
-              Copies
-              <input
-                aria-label="Copies"
-                type="number"
-                min={1}
-                max={100}
-                value={quantity}
-                onChange={(e) => {
-                  setQuantity(Math.max(1, Math.min(100, Number(e.target.value) || 1)));
-                  setOptions(null);
-                }}
-                className="mt-0.5 block w-full rounded border border-gray-300 px-2 py-1 text-sm dark:border-gray-700 dark:bg-gray-800 dark:text-white"
-              />
-            </label>
-          </div>
-          <button
-            onClick={() => shipping.mutate()}
-            disabled={shipping.isPending}
-            className="rounded-lg border border-gray-300 px-3 py-2 text-xs text-gray-700 hover:bg-gray-50 disabled:opacity-50 dark:border-gray-600 dark:text-gray-300 dark:hover:bg-gray-800"
-          >
-            {shipping.isPending ? 'Asking RPI…' : 'Get shipping options'}
-          </button>
-
-          {/* 3. Shipping and the order */}
-          {options ? (
-            <div className="space-y-2">
-              {options.length ? (
-                options.map((o) => (
-                  <label key={o.methodClassification} className="flex items-center gap-2 text-xs text-gray-700 dark:text-gray-300">
-                    <input
-                      type="radio"
-                      name="print-shipping"
-                      checked={tier === o.methodClassification}
-                      onChange={() => setTier(o.methodClassification)}
-                    />
-                    <span className="capitalize">{o.methodClassification}</span>
-                    {o.methodName ? <span className="text-gray-500">({o.methodName})</span> : null}
-                    <span>{money(o.price)}</span>
-                    {o.estimatedDeliveryDateUTC ? (
-                      <span className="text-gray-500">
-                        arrives about {new Date(o.estimatedDeliveryDateUTC).toLocaleDateString()}
-                      </span>
-                    ) : null}
-                  </label>
-                ))
-              ) : (
-                <p className="text-xs text-red-700 dark:text-red-400">RPI offers no shipping to this address.</p>
-              )}
-              {chosen ? (
-                <p className="text-xs text-gray-600 dark:text-gray-400">
-                  {quantity} × {money(unit)} + {money(chosen.price)} shipping
-                  {unit != null ? ` = ${money(unit * quantity + chosen.price)} before tax` : ''}.
-                </p>
               ) : null}
-              <button
-                onClick={() => submit.mutate()}
-                disabled={!chosen || submit.isPending}
-                className="rounded-lg bg-brand-600 px-4 py-2 text-sm font-medium text-white hover:bg-brand-700 disabled:opacity-50"
-              >
-                {submit.isPending ? 'Placing…' : info.mode === 'sandbox' ? 'Place sandbox order' : 'Place order'}
+              {draft.files?.outside ? (
+                <>
+                  {' · '}
+                  <a className="text-brand-600 hover:underline" href={draft.files.outside} target="_blank" rel="noreferrer">
+                    {draft.edition === 'hardcover_jacket' ? 'Dust jacket PDF' : 'Cover PDF'}
+                  </a>
+                </>
+              ) : null}
+              {' · '}
+              <button className="text-gray-500 hover:underline" onClick={() => act.mutate({ id: draft.id, what: 'discard' })}>
+                Discard these files
               </button>
-            </div>
-          ) : null}
-        </div>
-      ) : null}
+            </p>
+
+            {lines.map(({ r, ship, total }, idx) => (
+              <div key={r.id} className="space-y-1 border-t border-gray-100 pt-2 dark:border-gray-800">
+                <p className="text-xs font-medium text-gray-700 dark:text-gray-300">
+                  {r.address.name || `Person ${idx + 1}`}: {r.quantity} {r.quantity === 1 ? 'copy' : 'copies'}
+                </p>
+                {r.options?.length ? (
+                  r.options.map((o) => (
+                    <label key={o.methodClassification} className="flex items-center gap-2 text-xs text-gray-700 dark:text-gray-300">
+                      <input
+                        type="radio"
+                        name={`print-shipping-${r.id}`}
+                        checked={r.tier === o.methodClassification}
+                        onChange={() => patchRecipient(r.id, { tier: o.methodClassification })}
+                      />
+                      <span className="capitalize">{o.methodClassification}</span>
+                      {o.methodName ? <span className="text-gray-500">({o.methodName})</span> : null}
+                      <span>{money(o.price)}</span>
+                      {o.estimatedDeliveryDateUTC ? <span className="text-gray-500">arrives about {new Date(o.estimatedDeliveryDateUTC).toLocaleDateString()}</span> : null}
+                    </label>
+                  ))
+                ) : (
+                  <p className="text-xs text-red-700 dark:text-red-400">RPI offers no shipping to this address.</p>
+                )}
+                {total != null && r.options?.length ? (
+                  <p className="text-[11px] text-gray-500">{r.quantity} × {money(unit)} + {money(ship)} shipping = {money(total)} before tax</p>
+                ) : null}
+              </div>
+            ))}
+
+            {grand != null ? (
+              <p className="text-sm font-medium text-gray-900 dark:text-white" data-testid="print-total">
+                Total: {money(grand)} before tax · {copies} {copies === 1 ? 'copy' : 'copies'} in {recipients.length} {recipients.length === 1 ? 'order' : 'orders'}
+              </p>
+            ) : null}
+            <button
+              onClick={() => {
+                if (info.mode === 'production' && !window.confirm(`Charge ${grand != null ? money(grand) : 'the total'} to the RPI account’s card and print ${copies} ${copies === 1 ? 'copy' : 'copies'}?`)) return;
+                submit.mutate();
+              }}
+              disabled={!priced || submit.isPending || unit == null}
+              className="rounded-lg bg-brand-600 px-4 py-2 text-sm font-medium text-white hover:bg-brand-700 disabled:opacity-50"
+            >
+              {submit.isPending ? 'Placing…' : info.mode === 'sandbox' ? 'Place sandbox order' : recipients.length > 1 ? `Place ${recipients.length} orders` : 'Place order'}
+            </button>
+          </div>
+        ) : null}
+      </fieldset>
 
       {/* Orders */}
+      {hiddenTests ? (
+        <p className="text-[11px] text-gray-500">
+          {hiddenTests} earlier sandbox test {hiddenTests === 1 ? 'order is' : 'orders are'} {showTest ? 'shown' : 'hidden'}.{' '}
+          <button type="button" className="text-brand-600 hover:underline" onClick={() => setShowTest(!showTest)}>{showTest ? 'Hide them' : 'Show them'}</button>
+        </p>
+      ) : null}
       {placed.length ? (
         <div className="space-y-2">
           <h3 className="text-xs font-semibold text-gray-700 dark:text-gray-300">Orders</h3>

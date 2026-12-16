@@ -260,6 +260,18 @@ export default function CoverDesigner({ projectId, books, isbns, isbnsHardcover,
               </figure>
             )}
           </div>
+          {designedInExports ? (
+            <p className="rounded bg-emerald-50 px-3 py-2 text-xs text-emerald-800 dark:bg-emerald-950/30 dark:text-emerald-300" data-testid="cover-in-use">
+              In use. This design (the one you chose above, drawn again for each file) goes in the KDP package, the Kindle ebook, printed copies and the book’s page.
+            </p>
+          ) : (
+            <div className="flex flex-wrap items-center gap-3 rounded bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:bg-amber-950/30 dark:text-amber-200" data-testid="cover-not-in-use">
+              <span>Not in use yet: the book still goes out with the picture from the Art gallery.</span>
+              <button type="button" disabled={saving} onClick={() => onSave({ cover_style: 'designed' })} className="rounded bg-brand-600 px-3 py-1 font-medium text-white hover:bg-brand-700 disabled:opacity-50">
+                Use this cover for the book
+              </button>
+            </div>
+          )}
           {result.notes.length > 0 && (
             <ul className="list-disc space-y-0.5 pl-5 text-xs text-amber-700 dark:text-amber-300">
               {result.notes.map((n, i) => <li key={i}>{n}</li>)}
@@ -268,15 +280,6 @@ export default function CoverDesigner({ projectId, books, isbns, isbnsHardcover,
         </div>
       )}
 
-      <label className="flex items-center gap-2 text-xs">
-        <input
-          type="checkbox"
-          checked={designedInExports}
-          disabled={saving}
-          onChange={(e) => onSave({ cover_style: e.target.checked ? 'designed' : 'art' })}
-        />
-        Use this designed cover everywhere (KDP package, Kindle ebook, printed copies, landing page) instead of the picture chosen above
-      </label>
     </div>
   );
 }

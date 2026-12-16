@@ -26,10 +26,12 @@ interface Props {
   /** Book titles in order; one entry means the book is not a series. */
   books: { index: number; title: string }[];
   saving: boolean;
+  /** The designed cover is the one in use, so these pictures are not. */
+  inactive?: boolean;
   onChoose: (patch: { cover_image_id?: string | null; cover_image_ids?: Record<string, string | null> }) => void;
 }
 
-export default function CoverChooser({ projectId, options, chosen, chosenByBook, books, saving, onChoose }: Props) {
+export default function CoverChooser({ projectId, options, chosen, chosenByBook, books, saving, inactive, onChoose }: Props) {
   const effective = chosen ?? options[0]?.id ?? null;
   const isSeries = books.length > 1;
 
@@ -46,7 +48,8 @@ export default function CoverChooser({ projectId, options, chosen, chosenByBook,
   }
 
   return (
-    <div className="space-y-4">
+    <div className={`space-y-4 ${inactive ? 'opacity-60' : ''}`}>
+      {inactive ? <p className="text-xs font-medium text-amber-700 dark:text-amber-300">Not used: the designed cover is selected above.</p> : null}
       <div>
         <p className="mb-2 text-xs text-gray-500 dark:text-gray-400">
           {chosen
@@ -79,7 +82,7 @@ export default function CoverChooser({ projectId, options, chosen, chosenByBook,
                 <span className="block px-1.5 py-1 text-[10px] text-gray-500 dark:text-gray-400">
                   {new Date(o.created_at).toLocaleDateString()}
                   {i === 0 ? ' · newest' : ''}
-                  {selected ? (chosen ? ' · chosen' : ' · in use') : ''}
+                  {selected && !inactive ? (chosen ? ' · chosen' : ' · in use') : ''}
                 </span>
               </button>
             );

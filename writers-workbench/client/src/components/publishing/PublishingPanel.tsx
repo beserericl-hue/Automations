@@ -485,6 +485,8 @@ export default function PublishingPanel({ projectId, userId }: { projectId: stri
 
   const trimOptions = plan?.trim_options ?? [];
 
+  const coverStyle: 'designed' | 'art' = data.settings.cover_style === 'designed' ? 'designed' : 'art';
+
   return (
     <div className="space-y-6">
       {/* What is still missing, before anything else — it changes what to do next. */}
@@ -655,17 +657,22 @@ export default function PublishingPanel({ projectId, userId }: { projectId: stri
         title="Cover"
         subtitle="Which picture the book is printed with. Every picture you generate lands in the Art gallery; choose the one that is the cover."
       >
-        <CoverChooser
-          projectId={projectId}
-          options={data.cover_options ?? []}
-          chosen={data.settings.cover_image_id ?? null}
-          chosenByBook={data.settings.cover_image_ids ?? {}}
-          books={(data.series?.books ?? []).map((b) => ({ index: b.index, title: b.title }))}
-          saving={saveSettings.isPending}
-          onChoose={(patch) => saveSettings.mutate(patch)}
-        />
-        <div className="mt-4 border-t border-gray-200 pt-3 dark:border-gray-700">
-          <h4 className="mb-2 text-sm font-semibold">Design the full cover (no AI imagery)</h4>
+        <fieldset className="mb-4 space-y-2" data-testid="cover-source">
+          <legend className="text-sm font-semibold">Which cover does the book use?</legend>
+          {([
+            ['designed', 'Designed by the app (no AI imagery)', 'Front, spine and back with ISBN barcode, sized for each publisher. Used for the KDP package, the Kindle ebook, printed copies and the book’s page.'],
+            ['art', 'A picture from the Art gallery', 'The picture chosen below goes on the cover.'],
+          ] as const).map(([k, label, hint]) => (
+            <label key={k} className={`flex cursor-pointer items-start gap-2 rounded-lg border p-2 text-xs ${coverStyle === k ? 'border-brand-500 bg-brand-50 dark:bg-brand-950/30' : 'border-gray-200 dark:border-gray-700'}`}>
+              <input type="radio" name="cover-style" className="mt-0.5" checked={coverStyle === k} disabled={saveSettings.isPending} onChange={() => saveSettings.mutate({ cover_style: k })} />
+              <span><span className="block font-medium text-gray-800 dark:text-gray-200">{label}{coverStyle === k ? ' · in use' : ''}</span><span className="text-gray-500">{hint}</span></span>
+            </label>
+          ))}
+        </fieldset>
+        {coverStyle === 'designed' ? (
+          <>
+        <div className="border-gray-200 dark:border-gray-700">
+          <h4 className="mb-2 text-sm font-semibold">{coverStyle === 'designed' ? 'Design the cover' : 'Preview a designed cover'}</h4>
           <CoverDesigner
             projectId={projectId}
             books={(data.series?.books ?? []).map((b) => ({ index: b.index, title: b.title }))}
@@ -678,6 +685,52 @@ export default function PublishingPanel({ projectId, userId }: { projectId: stri
             onSave={(patch) => saveSettings.mutate(patch)}
           />
         </div>
+            <details className="mt-4 text-xs">
+              <summary className="cursor-pointer text-gray-500">Art gallery pictures (not used while the designed cover is selected)</summary>
+              <div className="mt-2">
+        <CoverChooser
+          inactive={coverStyle === 'designed'}
+          projectId={projectId}
+          options={data.cover_options ?? []}
+          chosen={data.settings.cover_image_id ?? null}
+          chosenByBook={data.settings.cover_image_ids ?? {}}
+          books={(data.series?.books ?? []).map((b) => ({ index: b.index, title: b.title }))}
+          saving={saveSettings.isPending}
+          onChoose={(patch) => saveSettings.mutate(patch)}
+        />
+              </div>
+            </details>
+          </>
+        ) : (
+          <>
+        <CoverChooser
+          inactive={false}
+          projectId={projectId}
+          options={data.cover_options ?? []}
+          chosen={data.settings.cover_image_id ?? null}
+          chosenByBook={data.settings.cover_image_ids ?? {}}
+          books={(data.series?.books ?? []).map((b) => ({ index: b.index, title: b.title }))}
+          saving={saveSettings.isPending}
+          onChoose={(patch) => saveSettings.mutate(patch)}
+        />
+            <div className="mt-4 border-t border-gray-200 pt-3 dark:border-gray-700">
+        <div className="border-gray-200 dark:border-gray-700">
+          <h4 className="mb-2 text-sm font-semibold">Preview a designed cover</h4>
+          <CoverDesigner
+            projectId={projectId}
+            books={(data.series?.books ?? []).map((b) => ({ index: b.index, title: b.title }))}
+            isbns={data.settings.isbns ?? {}}
+            isbnsHardcover={data.settings.isbns_hardcover ?? {}}
+            designedInExports={data.settings.cover_style === 'designed'}
+            look={data.settings.cover_look ?? 'simple'}
+            design={data.settings.cover_design}
+            saving={saveSettings.isPending}
+            onSave={(patch) => saveSettings.mutate(patch)}
+          />
+        </div>
+            </div>
+          </>
+        )}
       </Section>
 
       {/* 3. Listing copy */}
@@ -1122,7 +1175,7 @@ export default function PublishingPanel({ projectId, userId }: { projectId: stri
       </Section>
 
       {/* 5. Printed copies */}
-      <PrintCopies projectId={projectId} volumeCount={volumeCount} />
+      <PrintCopies projectId={projectId} volumeCount={volumeCount} designed={data?.settings.cover_style === 'designed'} />
 
       {/* 6. The audiobook */}
       <AudiobookPanel projectId={projectId} volumeCount={volumeCount} />
