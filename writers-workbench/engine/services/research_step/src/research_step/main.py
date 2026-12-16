@@ -162,7 +162,46 @@ async def _persist_research_if_requested(payload: dict, topic: str, report: str,
         return {"persisted": False, "error": str(exc)[:200]}
 
 
-OPS = {"run": _op_run}
+async def _op_fact(payload: dict) -> dict:
+    """Answer ONE factual question with sources, for an author's `[Placeholder: verify ...]` note.
+
+    Nothing is persisted and nothing is invented: when no source settles it the answer says so, and
+    when research is not configured the op says that instead of returning a stub the author could
+    mistake for a finding.
+    """
+    question = str(payload.get("question") or "").strip()
+    if not question:
+        return {"skipped": "There is no question to research."}
+    if not get_settings().perplexity_api_key:
+        return {"skipped": "Research is not configured on this server (no Perplexity key)."}
+    context = str(payload.get("context") or "")[:1500]
+    router = get_router(service=STEP_NAME)
+    try:
+        resp = await router.complete(
+            provider="perplexity",
+            model="sonar-pro",
+            system=(
+                "You are a careful fact checker for an author whose book rests on documented history. "
+                "Answer only what sources support, and name each source (body or publication, and year) "
+                "in the answer. If sources disagree, or you cannot find it, say so plainly. Never guess."
+            ),
+            prompt=(
+                f"The author's text around the note:\n{context or '(none)'}\n\n"
+                f"Question to verify: {question}\n\n"
+                "Answer in 2-4 sentences with the specific dates, names and numbers, and where each comes from."
+            ),
+            max_tokens=500,
+            temperature=0.1,
+        )
+    except ProviderNotRegistered:
+        return {"skipped": "Research is not configured on this server (no Perplexity adapter)."}
+    answer = resp.text.strip()
+    return (
+        {"question": question, "answer": answer} if answer else {"skipped": "The research came back empty."}
+    )
+
+
+OPS = {"run": _op_run, "fact": _op_fact}
 
 
 async def handler(inp: StepInput) -> StepOutput:

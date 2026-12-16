@@ -25,6 +25,8 @@ import { parseWith } from '../lib/claude-structured.js';
 import { getCreditCost } from '../services/credit-costs.js';
 import { chargeable, chargeCredits, refuseIfInsufficient } from '../lib/credit-charge.js';
 import { loadProject, marketingKey, publishingOf } from './publishing.js';
+import { callEngineWriteToolSync } from '../lib/engine-hub.js';
+import { humanizeUnits } from '../services/credit-costs.js';
 import { bookTitle, plannedBooks, seriesName, storedSeries } from '../lib/series.js';
 import { buyOf, publicBase, publicOf } from './landing-page.js';
 import { COPY_FIELDS, loadSavedCopy, type CopyField } from '../lib/book-copy.js';
@@ -422,6 +424,95 @@ copyAssistRouter.post('/project/:projectId/assist', validateBody(AssistSchema), 
     res.json({ success: true, data: { ...result, credits_charged: paid.charged, credits_remaining: paid.remaining } });
   } catch (err) {
     failed(res, err, 'draft');
+  }
+});
+
+// ------------------------------------------------------------------------------------------------
+// Humanize a selection, and research a [Placeholder: verify ...] note
+// ------------------------------------------------------------------------------------------------
+
+const HumanizeSchema = z.object({ text: z.string().trim().min(1).max(20_000) });
+
+/** A passage of the author's copy through the humanizer. Returns the new text; the screen puts it where the selection was. */
+copyAssistRouter.post('/project/:projectId/humanize', validateBody(HumanizeSchema), async (req, res) => {
+  const project = await loadProject(req, res);
+  if (!project) return;
+  const { text } = req.body as z.infer<typeof HumanizeSchema>;
+  const units = humanizeUnits(text);
+  const cost = (await getCreditCost('humanize_passage')) * units;
+  if (refuseIfInsufficient(req, res, cost)) return;
+  try {
+    const result = await callEngineWriteToolSync<Record<string, unknown>>('chapter', {
+      op: 'humanize-passage',
+      text,
+      user_id: req.userId!,
+      project_id: project.id,
+    });
+    const paid = result.skipped
+      ? { charged: 0, remaining: req.creditsRemaining ?? 0 }
+      : await chargeCredits(req, res, cost, `copy-assist.humanize:humanize_passage x${units}`, project.id);
+    res.json({ success: true, data: { ...result, credits_charged: paid.charged, credits_remaining: paid.remaining } });
+  } catch (err) {
+    failed(res, err, 'humanize');
+  }
+});
+
+const ResearchSchema = z.object({
+  field: z.enum(FIELD_KEYS as [FieldKey, ...FieldKey[]]),
+  volume_index: z.number().int().min(1).max(12).nullable().optional(),
+  /** The whole field as it stands, and the bracketed note to settle. */
+  current: z.string().min(1).max(40_000),
+  placeholder: z.string().min(3).max(800),
+});
+
+/**
+ * Research the question inside a bracketed note, then rewrite the field with the answer written into
+ * the prose where the note stood. Returns a proposal; nothing is saved. Charged as two assists
+ * (the research and the rewrite), and only when both worked.
+ */
+copyAssistRouter.post('/project/:projectId/research', validateBody(ResearchSchema), async (req, res) => {
+  const project = await loadProject(req, res);
+  if (!project) return;
+  const body = req.body as z.infer<typeof ResearchSchema>;
+  const unit = await getCreditCost(PROMO_COPY_KEY);
+  const cost = unit * 2;
+  if (refuseIfInsufficient(req, res, cost)) return;
+  try {
+    const at = body.current.indexOf(body.placeholder);
+    const context = at < 0 ? body.current.slice(0, 900) : body.current.slice(Math.max(0, at - 450), at + body.placeholder.length + 450);
+    const question = body.placeholder.replace(/^\[|\]$/g, '').replace(/^\s*placeholder\s*:?\s*/i, '').trim();
+    const found = await callEngineWriteToolSync<{ answer?: string; skipped?: string }>('research', {
+      op: 'fact',
+      question,
+      context,
+      user_id: req.userId!,
+      project_id: project.id,
+    });
+    if (!found.answer?.trim()) {
+      res.status(422).json({ success: false, error: { code: 'RESEARCH_UNAVAILABLE', message: `${found.skipped ?? 'The research found nothing.'} You were not charged.` } });
+      return;
+    }
+    const facts = await loadFacts(project, req.userId!, body.volume_index ?? null, [body.field], req);
+    const instruction =
+      `Replace the bracketed note ${body.placeholder} with what the research below established, written into the prose ` +
+      'as part of the writing, in the same voice and tense as the text around it. Remove the brackets and the word "Placeholder". ' +
+      'Use only these findings; if they do not settle the point, say what is and is not known in a plain sentence rather than inventing. ' +
+      'Leave every other sentence exactly as it is.\n\nRESEARCH FINDINGS:\n' + found.answer.trim();
+    const result = await runAssist(
+      { field: body.field, mode: 'revise', instruction, current: body.current },
+      facts,
+      { userId: req.userId, projectId: project.id },
+      caller,
+    );
+    const paid = result.value.trim()
+      ? await chargeCredits(req, res, cost, `copy-assist.research:${PROMO_COPY_KEY} x2 ${body.field}`, project.id)
+      : { charged: 0, remaining: req.creditsRemaining ?? 0 };
+    res.json({
+      success: true,
+      data: { ...result, research: { question, answer: found.answer.trim() }, credits_charged: paid.charged, credits_remaining: paid.remaining },
+    });
+  } catch (err) {
+    failed(res, err, 'research');
   }
 });
 
