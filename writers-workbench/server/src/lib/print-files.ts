@@ -121,6 +121,9 @@ export async function buildPrintFiles(source: BookSource, edition: Edition, volu
     trimHeightIn: trim.h,
     blurb: parts.marketing?.back_cover || parts.marketing?.blurb || undefined,
     authorBio: parts.bio || undefined,
+    isbn: String(
+      (edition.key.startsWith('hardcover') ? source.settings.isbns_hardcover : source.settings.isbns)?.[String(v.index)] ?? '',
+    ) || undefined,
     ...wrapTitling(source.title, parts.volume),
     layout: geometry,
     flaps:

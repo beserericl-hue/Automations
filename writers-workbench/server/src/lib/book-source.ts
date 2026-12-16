@@ -6,6 +6,7 @@
  * is two different books.
  */
 
+import { designedArt } from './cover-design.js';
 import { htmlToProse } from './html-prose.js';
 import { getSupabaseAdmin } from '../services/supabase-admin.js';
 import { downloadCover, findCover } from './book-cover.js';
@@ -30,7 +31,7 @@ export async function loadBookSource(
   const supabase = getSupabaseAdmin();
   const { data: project, error: projError } = await supabase
     .from('writing_projects_v2')
-    .select('id, title, outline')
+    .select('id, title, genre_slug, outline')
     .eq('id', projectId)
     .eq('user_id', userId)
     .is('deleted_at', null)
@@ -95,6 +96,12 @@ export async function loadBookSource(
     } catch (err) {
       logger.warn({ err, projectId }, 'book source: cover art unavailable');
     }
+  }
+
+  // A designed cover replaces the chosen picture everywhere: ebook, paperback, hardcover, print orders.
+  if (opts.withArt !== false && (settings as { cover_style?: string }).cover_style === 'designed') {
+    art = await designedArt({ title: String(project.title ?? ''), genreSlug: project.genre_slug as string | null });
+    for (const k of Object.keys(artByVolume)) delete artByVolume[k];
   }
 
   const volumeCount = Math.max(1, plan?.volumes?.length ?? 1);

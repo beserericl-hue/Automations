@@ -26,6 +26,7 @@ import { useEngineJobQueue } from '../../hooks/useEngineJobQueue';
 import PrintCopies from './PrintCopies';
 import AudiobookPanel from './AudiobookPanel';
 import SeriesPanel, { type SeriesView } from './SeriesPanel';
+import CoverDesigner from './CoverDesigner';
 import CoverChooser, { type CoverOption } from './CoverChooser';
 import AiField, { assistErrorMessage, useFieldHistory, useSavedCopy, type AssistResult } from './AiField';
 import { ApiError } from '../../lib/api';
@@ -37,6 +38,8 @@ interface Settings {
   why_this_book: string;
   publisher: string;
   isbns: Record<string, string>;
+  isbns_hardcover?: Record<string, string>;
+  cover_style?: 'art' | 'designed';
   dedication: string;
   epigraph: string;
   epigraph_attribution: string;
@@ -659,6 +662,18 @@ export default function PublishingPanel({ projectId, userId }: { projectId: stri
           saving={saveSettings.isPending}
           onChoose={(patch) => saveSettings.mutate(patch)}
         />
+        <div className="mt-4 border-t border-gray-200 pt-3 dark:border-gray-700">
+          <h4 className="mb-2 text-sm font-semibold">Design the full cover (no AI imagery)</h4>
+          <CoverDesigner
+            projectId={projectId}
+            books={(data.series?.books ?? []).map((b) => ({ index: b.index, title: b.title }))}
+            isbns={data.settings.isbns ?? {}}
+            isbnsHardcover={data.settings.isbns_hardcover ?? {}}
+            designedInExports={data.settings.cover_style === 'designed'}
+            saving={saveSettings.isPending}
+            onSave={(patch) => saveSettings.mutate(patch)}
+          />
+        </div>
       </Section>
 
       {/* 3. Listing copy */}

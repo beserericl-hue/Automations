@@ -32,6 +32,8 @@ import { PAPER_THICKNESS } from '../lib/cover.js';
 import { searchArchives } from '../lib/image-archives.js';
 import { bookTitle, seriesName, seriesView } from '../lib/series.js';
 import { findCover } from '../lib/book-cover.js';
+import { loadBookSource } from '../lib/book-source.js';
+import { buildDesignedCovers, CoverDesignError } from '../lib/cover-design-build.js';
 import { normalizeOutline } from '../lib/outline-schema.js';
 
 export const publishingRouter = Router();
@@ -99,6 +101,10 @@ const PUBLISHING_DEFAULTS = {
   publisher: '',
   /** Per volume, because KDP issues one ISBN per paperback. Keyed by volume index as a string. */
   isbns: {} as Record<string, string>,
+  /** The hardcover's own ISBNs: every format has its own. Keyed like `isbns`. */
+  isbns_hardcover: {} as Record<string, string>,
+  /** 'designed' builds the cover picture from geometry (no AI); 'art' uses the chosen picture. */
+  cover_style: 'art' as 'art' | 'designed',
   dedication: '',
   epigraph: '',
   epigraph_attribution: '',
@@ -124,6 +130,7 @@ function publishingOf(outline: Outline | null): Publishing {
     ...PUBLISHING_DEFAULTS,
     ...stored,
     isbns: { ...(stored.isbns ?? {}) },
+    isbns_hardcover: { ...(stored.isbns_hardcover ?? {}) },
     cover_image_ids: { ...(stored.cover_image_ids ?? {}) },
   };
 }
@@ -173,6 +180,8 @@ const SettingsSchema = z.object({
   why_this_book: z.string().max(4000).optional(),
   publisher: z.string().max(200).optional(),
   isbns: z.record(z.string(), z.string().max(40)).optional(),
+  isbns_hardcover: z.record(z.string(), z.string().max(40)).optional(),
+  cover_style: z.enum(['art', 'designed']).optional(),
   dedication: z.string().max(2000).optional(),
   epigraph: z.string().max(2000).optional(),
   epigraph_attribution: z.string().max(300).optional(),
@@ -393,7 +402,7 @@ publishingRouter.put(
       const current = publishingOf(outline);
       const body = req.body as z.infer<typeof SettingsSchema>;
 
-      for (const [vol, isbn] of Object.entries(body.isbns ?? {})) {
+      for (const [vol, isbn] of [...Object.entries(body.isbns ?? {}), ...Object.entries(body.isbns_hardcover ?? {})]) {
         const problem = isbnProblem(isbn);
         if (problem) {
           res.status(400).json({
@@ -432,6 +441,7 @@ publishingRouter.put(
         (next_ as unknown as Record<string, unknown>)[k] = v;
       }
       if (body.isbns) next_.isbns = { ...current.isbns, ...body.isbns };
+      if (body.isbns_hardcover) next_.isbns_hardcover = { ...current.isbns_hardcover, ...body.isbns_hardcover };
       if (body.cover_image_ids) {
         const merged: Record<string, string> = { ...current.cover_image_ids };
         for (const [vol, id] of Object.entries(body.cover_image_ids)) {
@@ -1273,5 +1283,68 @@ publishingRouter.post('/project/:projectId/images', validateBody(SaveImageSchema
       success: false,
       error: { code: 'SAVE_FAILED', message: err instanceof Error ? err.message : 'Could not save' },
     });
+  }
+});
+
+const CoverDesignSchema = z.object({
+  format: z.enum(['paperback', 'hardcover', 'ebook']),
+  volume: z.number().int().min(1).max(12).optional().default(1),
+});
+
+/**
+ * @openapi
+ * /publishing/project/{projectId}/cover-design:
+ *   post:
+ *     tags: [Publishing]
+ *     summary: Design the cover (front only, and the full wrap) with no AI imagery
+ *     description: The picture is drawn from geometry. The wrap is sized from the real page count and carries the ISBN barcode when one is saved for the format.
+ *     security: [{ bearerAuth: [] }]
+ */
+publishingRouter.post('/project/:projectId/cover-design', validateBody(CoverDesignSchema), async (req, res) => {
+  try {
+    const project = await loadProject(req, res);
+    if (!project) return;
+    const { format, volume } = req.body as z.infer<typeof CoverDesignSchema>;
+    const source = await loadBookSource(project.id, req.userId!, { withArt: false });
+    if (!source) {
+      res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Project not found.' } });
+      return;
+    }
+    const built = await buildDesignedCovers(source, project.genre_slug, format, volume);
+    const supabase = getSupabaseAdmin();
+    const dir = `designed/${project.id}`;
+    const stamp = Date.now();
+    const put = async (name: string, buf: Buffer, mime: string): Promise<string> => {
+      const path = `${dir}/${stamp}-${name}`;
+      const up = await supabase.storage.from('cover-images').upload(path, buf, { contentType: mime, upsert: true });
+      if (up.error) throw new Error(`upload: ${up.error.message}`);
+      const signed = await supabase.storage.from('cover-images').createSignedUrl(path, 3600);
+      if (signed.error || !signed.data?.signedUrl) throw new Error('could not sign the cover file');
+      return signed.data.signedUrl;
+    };
+    const base = `${format}-book${volume}`;
+    const frontUrl = await put(`${base}-front.${built.front.ext}`, built.front.buffer, built.front.mime);
+    const wrapUrl = built.wrap ? await put(`${base}-wrap.${built.wrap.ext}`, built.wrap.buffer, built.wrap.mime) : null;
+    res.json({
+      success: true,
+      data: {
+        format,
+        volume,
+        front: { url: frontUrl, width_px: built.front.widthPx, height_px: built.front.heightPx },
+        wrap: built.wrap
+          ? { url: wrapUrl, width_in: built.wrap.widthIn, height_in: built.wrap.heightIn, spine_in: built.wrap.spineIn, dpi: built.wrap.dpi, spine_has_text: built.wrap.spineCarriesText }
+          : null,
+        page_count: built.pageCount ?? null,
+        isbn: built.isbn,
+        notes: built.notes,
+      },
+    });
+  } catch (err) {
+    if (err instanceof CoverDesignError) {
+      res.status(400).json({ success: false, error: { code: err.code, message: err.message } });
+      return;
+    }
+    logger.error({ err }, 'cover design failed');
+    res.status(500).json({ success: false, error: { code: 'COVER_DESIGN_FAILED', message: 'The cover could not be built.' } });
   }
 });
