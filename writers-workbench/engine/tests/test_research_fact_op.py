@@ -43,3 +43,16 @@ def test_returns_the_sourced_answer_and_asks_for_sources(monkeypatch: pytest.Mon
     assert seen["provider"] == "perplexity"
     assert "Never guess" in seen["system"]
     assert "the commission recommended it" in seen["prompt"]
+
+
+def test_a_refused_key_is_reported_in_plain_words(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Router:
+        async def complete(self, **_kw: Any) -> SimpleNamespace:
+            raise RuntimeError(
+                "Client error '401 Unauthorized' for url 'https://api.perplexity.ai/chat/completions'"
+            )
+
+    monkeypatch.setattr(M, "get_settings", lambda: SimpleNamespace(perplexity_api_key="bad"))
+    monkeypatch.setattr(M, "get_router", lambda service=None: Router())
+    out = asyncio.run(M._op_fact({"question": "petition dates"}))
+    assert "needs replacing" in out["skipped"]
