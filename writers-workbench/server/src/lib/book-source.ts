@@ -100,7 +100,7 @@ export async function loadBookSource(
 
   // A designed cover replaces the chosen picture everywhere: ebook, paperback, hardcover, print orders.
   if (opts.withArt !== false && (settings as { cover_style?: string }).cover_style === 'designed') {
-    art = await designedArt({ title: String(project.title ?? ''), genreSlug: project.genre_slug as string | null });
+    art = await designedArt({ title: String(project.title ?? ''), genreSlug: project.genre_slug as string | null, look: (settings as { cover_look?: 'simple' | 'rich' }).cover_look });
     for (const k of Object.keys(artByVolume)) delete artByVolume[k];
   }
 
@@ -128,6 +128,7 @@ export async function loadBookSource(
     authorBio: String(authorProfile?.bio ?? ''),
     chapters,
     settings,
+    genreSlug: (project.genre_slug as string | null) ?? null,
     volumes: plan?.volumes,
     art,
     artByVolume,

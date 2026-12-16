@@ -105,6 +105,8 @@ const PUBLISHING_DEFAULTS = {
   isbns_hardcover: {} as Record<string, string>,
   /** 'designed' builds the cover picture from geometry (no AI); 'art' uses the chosen picture. */
   cover_style: 'art' as 'art' | 'designed',
+  /** How elaborate the designed cover is. */
+  cover_look: 'simple' as 'simple' | 'rich',
   dedication: '',
   epigraph: '',
   epigraph_attribution: '',
@@ -182,6 +184,7 @@ const SettingsSchema = z.object({
   isbns: z.record(z.string(), z.string().max(40)).optional(),
   isbns_hardcover: z.record(z.string(), z.string().max(40)).optional(),
   cover_style: z.enum(['art', 'designed']).optional(),
+  cover_look: z.enum(['simple', 'rich']).optional(),
   dedication: z.string().max(2000).optional(),
   epigraph: z.string().max(2000).optional(),
   epigraph_attribution: z.string().max(300).optional(),
@@ -1289,6 +1292,8 @@ publishingRouter.post('/project/:projectId/images', validateBody(SaveImageSchema
 const CoverDesignSchema = z.object({
   format: z.enum(['paperback', 'hardcover', 'ebook']),
   volume: z.number().int().min(1).max(12).optional().default(1),
+  /** Absent uses the saved look. */
+  look: z.enum(['simple', 'rich']).optional(),
 });
 
 /**
@@ -1304,13 +1309,13 @@ publishingRouter.post('/project/:projectId/cover-design', validateBody(CoverDesi
   try {
     const project = await loadProject(req, res);
     if (!project) return;
-    const { format, volume } = req.body as z.infer<typeof CoverDesignSchema>;
+    const { format, volume, look } = req.body as z.infer<typeof CoverDesignSchema>;
     const source = await loadBookSource(project.id, req.userId!, { withArt: false });
     if (!source) {
       res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Project not found.' } });
       return;
     }
-    const built = await buildDesignedCovers(source, project.genre_slug, format, volume);
+    const built = await buildDesignedCovers(source, project.genre_slug, format, volume, look ?? source.settings.cover_look ?? 'simple');
     const supabase = getSupabaseAdmin();
     const dir = `designed/${project.id}`;
     const stamp = Date.now();

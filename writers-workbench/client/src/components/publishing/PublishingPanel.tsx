@@ -40,6 +40,7 @@ interface Settings {
   isbns: Record<string, string>;
   isbns_hardcover?: Record<string, string>;
   cover_style?: 'art' | 'designed';
+  cover_look?: 'simple' | 'rich';
   dedication: string;
   epigraph: string;
   epigraph_attribution: string;
@@ -670,6 +671,7 @@ export default function PublishingPanel({ projectId, userId }: { projectId: stri
             isbns={data.settings.isbns ?? {}}
             isbnsHardcover={data.settings.isbns_hardcover ?? {}}
             designedInExports={data.settings.cover_style === 'designed'}
+            look={data.settings.cover_look ?? 'simple'}
             saving={saveSettings.isPending}
             onSave={(patch) => saveSettings.mutate(patch)}
           />
