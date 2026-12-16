@@ -8,7 +8,7 @@
  */
 
 import { useState } from 'react';
-import { useMutation } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiFetch, type ApiEnvelope } from '../../lib/api';
 
 type Format = 'paperback' | 'hardcover' | 'ebook';
@@ -63,6 +63,7 @@ interface Result {
   isbn: string | null;
   notes: string[];
   design?: { emblem_label: string; scheme_label: string };
+  created_at?: string;
 }
 
 interface Props {
@@ -81,7 +82,8 @@ export default function CoverDesigner({ projectId, books, isbns, isbnsHardcover,
   const [format, setFormat] = useState<Format>('paperback');
   const [volume, setVolume] = useState(books[0]?.index ?? 1);
   const [isbnDraft, setIsbnDraft] = useState<string | null>(null);
-  const [result, setResult] = useState<Result | null>(null);
+  const [made, setResult] = useState<Result | null>(null);
+  const queryClient = useQueryClient();
   const [look, setLook] = useState<'simple' | 'rich'>(savedLook);
   const [emblem, setEmblem] = useState(savedDesign?.emblem ?? 'auto');
   const [palette, setPalette] = useState(savedDesign?.accent ? 'custom' : savedDesign?.palette ?? 'auto');
@@ -104,12 +106,23 @@ export default function CoverDesigner({ projectId, books, isbns, isbnsHardcover,
   const savedIsbn = (format === 'hardcover' ? isbnsHardcover : isbns)[String(volume)] ?? '';
   const isbnValue = isbnDraft ?? savedIsbn;
 
+  // The last cover designed for this format and book lives on the server, so a reload shows it.
+  const saved = useQuery({
+    queryKey: ['cover-design', projectId, format, volume],
+    queryFn: async () => (await apiFetch<ApiEnvelope<Result | null>>(`/api/publishing/project/${projectId}/cover-design?format=${format}&volume=${volume}`)).data ?? null,
+    staleTime: 30 * 60 * 1000, // the links last an hour
+  });
+  const result = made ?? (saved.data?.front ? saved.data : null);
+
   const generate = useMutation({
     mutationFn: async (v: number) => (await apiFetch<ApiEnvelope<Result>>(`/api/publishing/project/${projectId}/cover-design`, {
       method: 'POST',
       body: JSON.stringify({ format, volume, look, ...choice(v) }),
     })).data!,
-    onSuccess: setResult,
+    onSuccess: (r) => {
+      setResult(r);
+      queryClient.setQueryData(['cover-design', projectId, format, volume], r);
+    },
   });
 
   /** Draw with the current direction, and remember it so the KDP package and printed copies match. */
@@ -235,7 +248,10 @@ export default function CoverDesigner({ projectId, books, isbns, isbnsHardcover,
       </div>
       <p className="text-[11px] text-gray-500">{target.hint}</p>
       {result?.design && (
-        <p className="text-[11px] text-gray-500" data-testid="cover-design-chosen">Drawn: {result.design.emblem_label} · {result.design.scheme_label}</p>
+        <p className="text-[11px] text-gray-500" data-testid="cover-design-chosen">
+          Drawn: {result.design.emblem_label} · {result.design.scheme_label}
+          {result.created_at ? ` · saved ${new Date(result.created_at).toLocaleString()}` : ''}
+        </p>
       )}
       {generate.isError && <p className="text-xs text-red-500">{(generate.error as Error).message}</p>}
 

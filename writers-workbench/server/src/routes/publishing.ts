@@ -109,6 +109,8 @@ const PUBLISHING_DEFAULTS = {
   cover_look: 'simple' as 'simple' | 'rich',
   /** The author's art direction for the designed cover. Empty means: choose from the book. */
   cover_design: {} as Record<string, unknown>,
+  /** The last designed cover per format and book (storage paths), so the screen survives a reload. */
+  cover_previews: {} as Record<string, unknown>,
   dedication: '',
   epigraph: '',
   epigraph_attribution: '',
@@ -1299,6 +1301,59 @@ publishingRouter.post('/project/:projectId/images', validateBody(SaveImageSchema
   }
 });
 
+interface StoredCoverPreview {
+  front: { path: string; width_px: number; height_px: number };
+  wrap: { path: string; width_in: number; height_in: number; spine_in: number; dpi: number; spine_has_text: boolean } | null;
+  page_count: number | null;
+  isbn: string | null;
+  notes: string[];
+  design: unknown;
+  created_at: string;
+}
+
+async function signCover(path: string): Promise<string> {
+  const signed = await getSupabaseAdmin().storage.from('cover-images').createSignedUrl(path, 3600);
+  if (signed.error || !signed.data?.signedUrl) throw new Error('could not sign the cover file');
+  return signed.data.signedUrl;
+}
+
+/** The screen's shape of a stored preview: the same files, with fresh one-hour links. */
+async function signCoverPreview(format: string, volume: number, p: StoredCoverPreview) {
+  return {
+    format,
+    volume,
+    front: { url: await signCover(p.front.path), width_px: p.front.width_px, height_px: p.front.height_px },
+    wrap: p.wrap
+      ? { url: await signCover(p.wrap.path), width_in: p.wrap.width_in, height_in: p.wrap.height_in, spine_in: p.wrap.spine_in, dpi: p.wrap.dpi, spine_has_text: p.wrap.spine_has_text }
+      : null,
+    page_count: p.page_count,
+    isbn: p.isbn,
+    notes: p.notes,
+    design: p.design,
+    created_at: p.created_at,
+  };
+}
+
+async function loadProjectOutline(projectId: string, userId: string): Promise<Outline | null> {
+  const { data } = await getSupabaseAdmin().from('writing_projects_v2').select('outline').eq('id', projectId).eq('user_id', userId).maybeSingle();
+  return (data?.outline as Outline | null | undefined) ?? null;
+}
+
+/** The last cover designed for a format and book, so a reload shows it rather than an empty box. */
+publishingRouter.get('/project/:projectId/cover-design', async (req, res) => {
+  try {
+    const project = await loadProject(req, res);
+    if (!project) return;
+    const format = String(req.query.format ?? '');
+    const volume = Number(req.query.volume ?? 1) || 1;
+    const stored = publishingOf(project.outline).cover_previews?.[`${format}-${volume}`] as StoredCoverPreview | undefined;
+    res.json({ success: true, data: stored ? await signCoverPreview(format, volume, stored) : null });
+  } catch (err) {
+    logger.error({ err }, 'cover preview lookup failed');
+    res.json({ success: true, data: null });
+  }
+});
+
 const CoverDesignSchema = z.object({
   format: z.enum(['paperback', 'hardcover', 'ebook']),
   volume: z.number().int().min(1).max(12).optional().default(1),
@@ -1339,28 +1394,29 @@ publishingRouter.post('/project/:projectId/cover-design', validateBody(CoverDesi
       const path = `${dir}/${stamp}-${name}`;
       const up = await supabase.storage.from('cover-images').upload(path, buf, { contentType: mime, upsert: true });
       if (up.error) throw new Error(`upload: ${up.error.message}`);
-      const signed = await supabase.storage.from('cover-images').createSignedUrl(path, 3600);
-      if (signed.error || !signed.data?.signedUrl) throw new Error('could not sign the cover file');
-      return signed.data.signedUrl;
+      return path;
     };
     const base = `${format}-book${volume}`;
-    const frontUrl = await put(`${base}-front.${built.front.ext}`, built.front.buffer, built.front.mime);
-    const wrapUrl = built.wrap ? await put(`${base}-wrap.${built.wrap.ext}`, built.wrap.buffer, built.wrap.mime) : null;
-    res.json({
-      success: true,
-      data: {
-        format,
-        volume,
-        front: { url: frontUrl, width_px: built.front.widthPx, height_px: built.front.heightPx },
-        wrap: built.wrap
-          ? { url: wrapUrl, width_in: built.wrap.widthIn, height_in: built.wrap.heightIn, spine_in: built.wrap.spineIn, dpi: built.wrap.dpi, spine_has_text: built.wrap.spineCarriesText }
-          : null,
-        page_count: built.pageCount ?? null,
-        isbn: built.isbn,
-        notes: built.notes,
-        design: built.design,
-      },
-    });
+    const stored: StoredCoverPreview = {
+      front: { path: await put(`${base}-front.${built.front.ext}`, built.front.buffer, built.front.mime), width_px: built.front.widthPx, height_px: built.front.heightPx },
+      wrap: built.wrap
+        ? { path: await put(`${base}-wrap.${built.wrap.ext}`, built.wrap.buffer, built.wrap.mime), width_in: built.wrap.widthIn, height_in: built.wrap.heightIn, spine_in: built.wrap.spineIn, dpi: built.wrap.dpi, spine_has_text: built.wrap.spineCarriesText }
+        : null,
+      page_count: built.pageCount ?? null,
+      isbn: built.isbn,
+      notes: built.notes,
+      design: built.design,
+      created_at: new Date().toISOString(),
+    };
+    // Remember it, so the screen shows this cover again after a reload. The outline is read fresh:
+    // the build took a while and the settings may have been saved meanwhile.
+    const fresh = await loadProjectOutline(project.id, req.userId!);
+    if (fresh) {
+      const pub = publishingOf(fresh);
+      (fresh as Outline)._publishing = { ...pub, cover_previews: { ...(pub.cover_previews ?? {}), [`${format}-${volume}`]: stored } };
+      await saveOutline(project.id, req.userId!, fresh);
+    }
+    res.json({ success: true, data: await signCoverPreview(format, volume, stored) });
   } catch (err) {
     if (err instanceof CoverDesignError) {
       res.status(400).json({ success: false, error: { code: err.code, message: err.message } });
