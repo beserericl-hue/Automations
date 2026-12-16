@@ -20,7 +20,9 @@ def test_no_question_is_refused() -> None:
 
 def test_says_plainly_when_research_is_not_configured(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(M, "get_settings", lambda: SimpleNamespace(perplexity_api_key=""))
-    assert "not configured" in asyncio.run(M._op_fact({"question": "When was the petition filed?"}))["skipped"]
+    assert (
+        "not configured" in asyncio.run(M._op_fact({"question": "When was the petition filed?"}))["skipped"]
+    )
 
 
 def test_returns_the_sourced_answer_and_asks_for_sources(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -34,7 +36,10 @@ def test_returns_the_sourced_answer_and_asks_for_sources(monkeypatch: pytest.Mon
     monkeypatch.setattr(M, "get_settings", lambda: SimpleNamespace(perplexity_api_key="k"))
     monkeypatch.setattr(M, "get_router", lambda service=None: Router())
     out = asyncio.run(M._op_fact({"question": "petition dates", "context": "the commission recommended it"}))
-    assert out == {"question": "petition dates", "answer": "Filed in 1996 (Maryland Commission on Indian Affairs)."}
+    assert out == {
+        "question": "petition dates",
+        "answer": "Filed in 1996 (Maryland Commission on Indian Affairs).",
+    }
     assert seen["provider"] == "perplexity"
     assert "Never guess" in seen["system"]
     assert "the commission recommended it" in seen["prompt"]

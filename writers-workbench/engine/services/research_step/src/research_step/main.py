@@ -196,7 +196,9 @@ async def _op_fact(payload: dict) -> dict:
     except ProviderNotRegistered:
         return {"skipped": "Research is not configured on this server (no Perplexity adapter)."}
     answer = resp.text.strip()
-    return {"question": question, "answer": answer} if answer else {"skipped": "The research came back empty."}
+    return (
+        {"question": question, "answer": answer} if answer else {"skipped": "The research came back empty."}
+    )
 
 
 OPS = {"run": _op_run, "fact": _op_fact}
