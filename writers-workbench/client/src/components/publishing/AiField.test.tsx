@@ -5,7 +5,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { useState } from 'react';
 import { renderWithProviders, screen, waitFor, fireEvent } from '../../test/test-utils';
-import AiField, { countOf, useFieldHistory, type AssistInfo } from './AiField';
+import AiField, { countOf, findPlaceholders, useFieldHistory, type AssistInfo } from './AiField';
 import { apiFetch, ApiError } from '../../lib/api';
 
 vi.mock('../../lib/api', async (importOriginal) => ({
@@ -113,5 +113,55 @@ describe('AiField', () => {
     expect(countOf('a\nbb\n\nccc', ASSIST.fields.keywords)).toEqual({ text: '3 of 7 · longest 3/50', over: false });
     expect(countOf(Array.from({ length: 8 }, (_, i) => `k${i}`).join('\n'), ASSIST.fields.keywords).over).toBe(true);
     expect(countOf('y'.repeat(51), ASSIST.fields.keywords).over).toBe(true);
+  });
+});
+
+describe('AiField humanizer and research', () => {
+  it('humanizes only the selected text, in place, and Undo restores it', async () => {
+    mockFetch.mockResolvedValue({ success: true, data: { original: 'brought him face to face', text: 'put him in front of', changed: true, credits_charged: 1, credits_remaining: 9 } } as never);
+    renderWithProviders(<Harness initial="A summer dig brought him face to face with a mound." />);
+    const box = screen.getByLabelText('Description') as HTMLTextAreaElement;
+    const start = box.value.indexOf('brought');
+    box.setSelectionRange(start, start + 'brought him face to face'.length);
+    fireEvent.click(screen.getByTestId('ai-humanize-blurb'));
+    await waitFor(() => expect(screen.getByLabelText('Description')).toHaveValue('A summer dig put him in front of with a mound.'));
+    expect(mockFetch.mock.calls[0][0]).toBe('/api/copy-assist/project/p1/humanize');
+    expect(bodyOf()).toEqual({ text: 'brought him face to face' });
+    fireEvent.click(screen.getByTestId('ai-undo-blurb'));
+    expect(screen.getByLabelText('Description')).toHaveValue('A summer dig brought him face to face with a mound.');
+  });
+
+  it('humanizes the whole field when nothing is selected', async () => {
+    mockFetch.mockResolvedValue({ success: true, data: { text: 'Whole new text.', changed: true } } as never);
+    renderWithProviders(<Harness initial="Whole old text." />);
+    fireEvent.click(screen.getByTestId('ai-humanize-blurb'));
+    await waitFor(() => expect(screen.getByLabelText('Description')).toHaveValue('Whole new text.'));
+    expect(bodyOf()).toEqual({ text: 'Whole old text.' });
+  });
+
+  it('leaves the text alone, and says why, when the humanizer skipped it', async () => {
+    mockFetch.mockResolvedValue({ success: true, data: { skipped: 'The humanizer is not configured on this server (no StealthGPT key).' } } as never);
+    renderWithProviders(<Harness initial="Some text." />);
+    fireEvent.click(screen.getByTestId('ai-humanize-blurb'));
+    await waitFor(() => expect(mockFetch).toHaveBeenCalled());
+    expect(screen.getByLabelText('Description')).toHaveValue('Some text.');
+  });
+
+  it('finds the verify notes, researches one, and offers the text rewritten around the answer', async () => {
+    const note = '[Placeholder: verify any further petition dates referenced in the book.]';
+    expect(findPlaceholders(`One. ${note} Two. [a name]`)).toEqual([note]);
+    mockFetch.mockResolvedValue({
+      success: true,
+      data: { field: 'blurb', value: 'One. The petition was filed in 1996. Two.', items: [], chars: 40, limit: 4000, over_limit: false, warnings: [], credits_charged: 6, credits_remaining: 4, research: { question: 'verify any further petition dates', answer: 'Filed in 1996 (Maryland Commission on Indian Affairs).' } },
+    } as never);
+    renderWithProviders(<Harness initial={`One. ${note} Two.`} />);
+    fireEvent.click(screen.getByTestId('ai-research'));
+    await screen.findByTestId('ai-research-found-blurb');
+    expect(mockFetch.mock.calls[0][0]).toBe('/api/copy-assist/project/p1/research');
+    expect(bodyOf()).toMatchObject({ field: 'blurb', placeholder: note });
+    // Nothing changes until the author accepts.
+    expect(screen.getByLabelText('Description')).toHaveValue(`One. ${note} Two.`);
+    fireEvent.click(screen.getByTestId('ai-accept-blurb'));
+    expect(screen.getByLabelText('Description')).toHaveValue('One. The petition was filed in 1996. Two.');
   });
 });

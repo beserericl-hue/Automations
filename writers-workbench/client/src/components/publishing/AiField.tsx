@@ -51,6 +51,14 @@ export interface AssistResult {
   warnings: string[];
   credits_charged: number;
   credits_remaining?: number;
+  /** Set when the rewrite followed a research question: what was asked and what was found. */
+  research?: { question: string; answer: string };
+}
+
+/** The author's bracketed notes to check something: "[Placeholder: verify the petition dates]". */
+export function findPlaceholders(text: string): string[] {
+  const found = text.match(/\[[^[\]]*\b(?:verify|check|confirm|source|cite|citation|fact-?check|research)\b[^[\]]*\]/gi) ?? [];
+  return [...new Set(found)];
 }
 
 /** The saved subtitle / inside flap / Also by, and the assistant's price and limits. */
@@ -136,7 +144,9 @@ interface Props {
 export default function AiField({ projectId, volumeIndex, field, label, hint, value, onChange, onApplied, rows = 3, assist, history, placeholder }: Props) {
   const { addToast } = useToast();
   const info = assist?.fields[field];
-  const [busy, setBusy] = useState<'draft' | 'revise' | null>(null);
+  const [busy, setBusy] = useState<'draft' | 'revise' | 'humanize' | 'research' | null>(null);
+  const [researching, setResearching] = useState('');
+  const box = useRef<HTMLInputElement | HTMLTextAreaElement | null>(null);
   const [revising, setRevising] = useState(false);
   const [instruction, setInstruction] = useState('');
   const [proposal, setProposal] = useState<AssistResult | null>(null);
@@ -185,6 +195,70 @@ export default function AiField({ projectId, volumeIndex, field, label, hint, va
     }
   };
 
+  /**
+   * The humanizer on what is selected in the field, or the whole field when nothing is. The result
+   * replaces exactly that text, and Undo puts it back.
+   */
+  const humanize = async () => {
+    const el = box.current;
+    const from = el && el.selectionStart !== el.selectionEnd ? (el.selectionStart ?? 0) : 0;
+    const to = el && el.selectionStart !== el.selectionEnd ? (el.selectionEnd ?? value.length) : value.length;
+    const passage = value.slice(from, to);
+    if (!passage.trim()) return;
+    setBusy('humanize');
+    try {
+      const res = await apiFetch<ApiEnvelope<{ text?: string; changed?: boolean; skipped?: string; credits_charged?: number; credits_remaining?: number }>>(
+        `/api/copy-assist/project/${projectId}/humanize`,
+        { method: 'POST', body: JSON.stringify({ text: passage }) },
+      );
+      const r = res.data!;
+      if (r.skipped) {
+        addToast(`${r.skipped} You were not charged.`, 'error');
+        return;
+      }
+      if (!r.text?.trim() || !r.changed) {
+        addToast('The humanizer left that text as it was.', 'info');
+        return;
+      }
+      // Keep the author's own leading and trailing spaces, so the selection drops back in cleanly.
+      const lead = passage.match(/^\s*/)![0];
+      const trail = passage.match(/\s*$/)![0];
+      history.push(field, value);
+      onChange(value.slice(0, from) + lead + r.text.trim() + trail + value.slice(to));
+      setWarnings([]);
+      if (r.credits_charged) addToast(`Humanized ${from === 0 && to === value.length ? 'the whole field' : 'the selection'} · ${r.credits_charged} credits used${r.credits_remaining !== undefined ? ` · ${r.credits_remaining} left` : ''}`, 'info');
+      else addToast(`Humanized ${from === 0 && to === value.length ? 'the whole field' : 'the selection'}`, 'info');
+    } catch (err) {
+      addToast(assistErrorMessage(err), 'error');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  /** Research the question inside a bracketed note and offer the text rewritten around the answer. */
+  const research = async (placeholder: string) => {
+    setBusy('research');
+    setResearching(placeholder);
+    try {
+      const res = await apiFetch<ApiEnvelope<AssistResult>>(`/api/copy-assist/project/${projectId}/research`, {
+        method: 'POST',
+        body: JSON.stringify({ field, volume_index: volumeIndex ?? null, current: value, placeholder }),
+      });
+      const r = res.data!;
+      if (!r.value.trim()) {
+        addToast('The research came back with nothing usable. You were not charged.', 'error');
+        return;
+      }
+      if (r.credits_charged) addToast(`${r.credits_charged} credits used${r.credits_remaining !== undefined ? ` · ${r.credits_remaining} left` : ''}`, 'info');
+      setProposal(r);
+    } catch (err) {
+      addToast(assistErrorMessage(err), 'error');
+    } finally {
+      setBusy(null);
+      setResearching('');
+    }
+  };
+
   const undo = () => {
     const previous = history.pop(field);
     if (previous !== undefined) {
@@ -197,6 +271,7 @@ export default function AiField({ projectId, volumeIndex, field, label, hint, va
   const priced = assist && assist.charged && !info?.free ? ` · ${assist.price} cr` : '';
   const canUndo = (history.stacks[field]?.length ?? 0) > 0;
   const Input = rows <= 1 ? 'input' : 'textarea';
+  const placeholders = info && !info.free && info.kind === 'text' ? findPlaceholders(value) : [];
 
   return (
     <div data-testid={`ai-field-${field}`}>
@@ -214,6 +289,7 @@ export default function AiField({ projectId, volumeIndex, field, label, hint, va
       {hint ? <p className="mb-1 text-xs text-gray-500 dark:text-gray-400">{hint}</p> : <div className="mb-1" />}
       <Input
         id={`f-${field}`}
+        ref={box as never}
         value={value}
         onChange={(e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => onChange(e.target.value)}
         {...(Input === 'textarea' ? { rows } : {})}
@@ -243,6 +319,18 @@ export default function AiField({ projectId, volumeIndex, field, label, hint, va
               Revise with AI
             </button>
           ) : null}
+          {!info.free && info.kind === 'text' && value.trim() ? (
+            <button
+              type="button"
+              data-testid={`ai-humanize-${field}`}
+              onClick={() => void humanize()}
+              disabled={busy !== null}
+              title="Select part of the text to humanize just that; with nothing selected it does the whole field. Undo puts it back."
+              className={`${smallBtn} border-gray-300 text-gray-600 hover:bg-gray-50 dark:border-gray-600 dark:text-gray-400 dark:hover:bg-gray-800`}
+            >
+              {busy === 'humanize' ? 'Humanizing…' : 'Humanize'}
+            </button>
+          ) : null}
           {canUndo ? (
             <button
               type="button"
@@ -254,6 +342,25 @@ export default function AiField({ projectId, volumeIndex, field, label, hint, va
             </button>
           ) : null}
         </div>
+      ) : null}
+
+      {placeholders.length ? (
+        <ul data-testid={`ai-placeholders-${field}`} className="mt-1 space-y-1">
+          {placeholders.map((ph) => (
+            <li key={ph} className="flex flex-wrap items-start gap-2 rounded bg-amber-50 px-2 py-1 text-[11px] text-amber-900 dark:bg-amber-950/30 dark:text-amber-200">
+              <span className="min-w-0 flex-1">{ph}</span>
+              <button
+                type="button"
+                data-testid="ai-research"
+                onClick={() => void research(ph)}
+                disabled={busy !== null}
+                className={`${smallBtn} whitespace-nowrap border-amber-600 bg-white text-amber-800 hover:bg-amber-100 dark:bg-transparent dark:text-amber-200`}
+              >
+                {busy === 'research' && researching === ph ? 'Researching…' : 'Research and fill in'}
+              </button>
+            </li>
+          ))}
+        </ul>
       ) : null}
 
       {revising ? (
@@ -287,6 +394,13 @@ export default function AiField({ projectId, volumeIndex, field, label, hint, va
             AI suggestion — your text is unchanged until you choose
             {info ? ` · ${countOf(proposal.value, info).text}` : ''}
           </p>
+          {proposal.research ? (
+            <div className="mb-2 rounded bg-white/60 p-2 text-xs text-gray-700 dark:bg-gray-900/40 dark:text-gray-300" data-testid={`ai-research-found-${field}`}>
+              <p className="font-medium">Research: {proposal.research.question}</p>
+              <p className="mt-0.5 whitespace-pre-wrap">{proposal.research.answer}</p>
+              <p className="mt-0.5 italic text-gray-500">Check the source it names before you rely on this. The rewritten text below uses only this.</p>
+            </div>
+          ) : null}
           <p className="whitespace-pre-wrap text-gray-800 dark:text-gray-200">{proposal.value}</p>
           {proposal.attribution ? <p className="mt-1 text-xs italic text-gray-500">— {proposal.attribution}</p> : null}
           <Warnings items={proposal.warnings} />

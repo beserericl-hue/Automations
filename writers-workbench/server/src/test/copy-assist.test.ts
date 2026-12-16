@@ -36,6 +36,8 @@ vi.mock('../middleware/auth.js', () => {
   return { requireAuth, requireSuperuser: (_q: unknown, _s: unknown, n: () => void) => n(), requireAdmin: (_q: unknown, _s: unknown, n: () => void) => n() };
 });
 vi.mock('../lib/logger.js', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } }));
+const engine = vi.fn();
+vi.mock('../lib/engine-hub.js', async (orig) => ({ ...(await orig<typeof import('../lib/engine-hub.js')>()), callEngineWriteToolSync: (...a: unknown[]) => engine(...a) }));
 vi.mock('../lib/app-config.js', () => ({ getGlobalJson: async () => null, setGlobalConfig: async () => ({}) }));
 
 const deducted: Array<{ amount: number; description: string }> = [];
@@ -390,6 +392,61 @@ describe('POST /assist', () => {
       const r = await call(base, 'POST', '/api/copy-assist/project/p1/assist', { field: 'blurb' });
       expect(r.status).toBe(404);
       expect(modelCalls).not.toHaveBeenCalled();
+    });
+  });
+});
+
+describe('POST /humanize', () => {
+  it('humanizes the selected passage, charged per started 100 words, and saves nothing', async () => {
+    engine.mockResolvedValue({ original: 'He walked.', text: 'He went on foot.', changed: true, words: 2 });
+    await server(async (base) => {
+      const r = await call(base, 'POST', '/api/copy-assist/project/p1/humanize', { text: 'He walked.' });
+      expect(r.status).toBe(200);
+      expect(r.json.data).toMatchObject({ text: 'He went on foot.', changed: true });
+      expect(engine).toHaveBeenCalledWith('chapter', expect.objectContaining({ op: 'humanize-passage', text: 'He walked.', project_id: 'p1' }));
+      expect(deducted).toHaveLength(1);
+      expect(deducted[0].description).toContain('copy-assist.humanize:humanize_passage');
+      expect(writes).toEqual([]);
+    });
+  });
+
+  it('does not charge when the humanizer skipped the passage', async () => {
+    engine.mockResolvedValue({ skipped: 'The humanizer is not configured on this server (no StealthGPT key).' });
+    await server(async (base) => {
+      const r = await call(base, 'POST', '/api/copy-assist/project/p1/humanize', { text: 'He walked.' });
+      expect(r.json.data.skipped).toContain('not configured');
+      expect(deducted).toEqual([]);
+    });
+  });
+});
+
+describe('POST /research', () => {
+  const note = '[Placeholder: verify any further petition dates referenced in the book.]';
+  const current = `The commission recommended the petition. ${note} I spent two years researching.`;
+
+  it('researches the note, rewrites the text around the answer, and charges two assists', async () => {
+    engine.mockResolvedValue({ question: 'x', answer: 'The Piscataway Conoy petitioned in 1996 (Maryland Commission on Indian Affairs).' });
+    modelCalls.mockResolvedValue(reply('The commission recommended the petition. The Piscataway Conoy petitioned in 1996. I spent two years researching.'));
+    await server(async (base) => {
+      const r = await call(base, 'POST', '/api/copy-assist/project/p1/research', { field: 'authors_note', current, placeholder: note });
+      expect(r.status).toBe(200);
+      expect(r.json.data.value).not.toContain('[');
+      expect(r.json.data.research.answer).toContain('1996');
+      expect(engine).toHaveBeenCalledWith('research', expect.objectContaining({ op: 'fact', question: expect.stringContaining('verify any further petition dates') }));
+      expect(modelCalls.mock.calls[0][0]).toContain('RESEARCH FINDINGS');
+      expect(deducted).toEqual([{ amount: 4, description: 'copy-assist.research:promo_copy x2 authors_note' }]);
+      expect(writes).toEqual([]);
+    });
+  });
+
+  it('says so and charges nothing when research is unavailable', async () => {
+    engine.mockResolvedValue({ skipped: 'Research is not configured on this server (no Perplexity key).' });
+    await server(async (base) => {
+      const r = await call(base, 'POST', '/api/copy-assist/project/p1/research', { field: 'authors_note', current, placeholder: note });
+      expect(r.status).toBe(422);
+      expect(r.json.error.message).toContain('not configured');
+      expect(modelCalls).not.toHaveBeenCalled();
+      expect(deducted).toEqual([]);
     });
   });
 });
