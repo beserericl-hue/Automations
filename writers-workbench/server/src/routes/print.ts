@@ -450,6 +450,55 @@ printRouter.post('/orders/:orderId/submit', validateBody(SubmitSchema), async (r
   }
 });
 
+/**
+ * A fresh draft with its own copy of a draft's files, so one build can be sent to several people
+ * (each person is a separate RPI order, and a discarded draft never removes another's files).
+ */
+printRouter.post('/orders/:orderId/duplicate', async (req, res) => {
+  const row = await loadOrder(req, res);
+  if (!row) return;
+  if (row.status !== 'DRAFT') return fail(res, 409, 'ALREADY_SUBMITTED', 'Only built, unplaced files can be reused.');
+  try {
+    const id = crypto.randomUUID();
+    const dir = `${row.user_id}/${row.project_id}/${id}`;
+    const storage = getSupabaseAdmin().storage.from(BUCKET);
+    const name = (p: string | null) => (p ? p.split('/').pop()! : null);
+    const paths = {
+      interior: `${dir}/${name(row.interior_path)}`,
+      outside: `${dir}/${name(row.outside_path)}`,
+      preview: row.preview_path ? `${dir}/${name(row.preview_path)}` : null,
+    };
+    for (const [from, to] of [
+      [row.interior_path, paths.interior],
+      [row.outside_path, paths.outside],
+      [row.preview_path, paths.preview],
+    ] as const) {
+      if (!from || !to) continue;
+      const cp = await storage.copy(from as string, to);
+      if (cp.error) throw new Error(`copy ${from}: ${cp.error.message}`);
+    }
+    const copy = {
+      ...(row as Record<string, unknown>),
+      id,
+      interior_path: paths.interior,
+      outside_path: paths.outside,
+      preview_path: paths.preview,
+      customer_order_id: null,
+      status: 'DRAFT',
+      events: [],
+      submitted_at: null,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    };
+    const { error } = await getSupabaseAdmin().from('print_orders_v2').insert(copy);
+    if (error) throw new Error(error.message);
+    res.json({ success: true, data: { order: view(copy as unknown as Row) } });
+  } catch (err) {
+    logger.error({ err, orderId: row.id }, 'print: duplicate failed');
+    fail(res, 500, 'DUPLICATE_FAILED', 'Could not set up the extra order.');
+  }
+});
+
 printRouter.get('/orders/:orderId', async (req, res) => {
   let row = await loadOrder(req, res);
   if (!row) return;

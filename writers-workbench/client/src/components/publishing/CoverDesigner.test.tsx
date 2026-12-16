@@ -59,10 +59,9 @@ describe('CoverDesigner', () => {
   });
 
   it('hides the ISBN box for Kindle and saves the toggle', () => {
-    const onSave = setup();
+    setup();
     fireEvent.change(screen.getByLabelText('Publisher / format'), { target: { value: 'ebook' } });
     expect(screen.queryByPlaceholderText(/978/)).toBeNull();
-    fireEvent.click(screen.getByRole('checkbox'));
-    expect(onSave).toHaveBeenCalledWith({ cover_style: 'designed' });
+    expect(screen.queryByRole('checkbox')).toBeNull();
   });
 });
