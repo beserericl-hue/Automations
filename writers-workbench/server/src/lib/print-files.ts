@@ -124,7 +124,8 @@ export async function buildPrintFiles(source: BookSource, edition: Edition, volu
     isbn: String(
       (edition.key.startsWith('hardcover') ? source.settings.isbns_hardcover : source.settings.isbns)?.[String(v.index)] ?? '',
     ) || undefined,
-    backFrame: source.settings.cover_style === 'designed' ? { genreSlug: source.genreSlug, look: source.settings.cover_look } : undefined,
+    design: source.settings.cover_style === 'designed' ? source.design : undefined,
+    spineSizePct: source.settings.cover_design?.spine_pct,
     ...wrapTitling(source.title, parts.volume),
     layout: geometry,
     flaps:

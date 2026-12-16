@@ -8,7 +8,7 @@
 
 import { composeCover, composeCoverWrap, EBOOK_COVER_H, EBOOK_COVER_W, type WrapLayout } from './cover.js';
 import { isbn13Digits } from './barcode.js';
-import { designedArt } from './cover-design.js';
+import { designedArt, resolveDesign, EMBLEM_LABELS, COLOR_SCHEMES, type DesignChoice, type DesignSpec } from './cover-design.js';
 import { buildInterior, plannedVolumes, volumeParts, wrapTitling } from './kdp-package.js';
 import { TRIM_SIZES } from './print-pdf.js';
 import { validateCoverWrap } from './kdp-validate.js';
@@ -34,6 +34,18 @@ export interface DesignedCovers {
   isbn: string | null;
   /** Things the author should know: no ISBN yet, spine too thin for type, a finding from the check. */
   notes: string[];
+  /** What was drawn, so the screen can say it. */
+  design: { emblem: string; emblem_label: string; scheme: string; scheme_label: string; accent: string };
+}
+
+function describe(d: DesignSpec): DesignedCovers['design'] {
+  return {
+    emblem: d.emblem,
+    emblem_label: EMBLEM_LABELS[d.emblem],
+    scheme: d.scheme,
+    scheme_label: d.scheme === 'custom' ? 'Custom colour' : d.scheme === 'genre' ? 'Genre colours' : COLOR_SCHEMES[d.scheme]?.label ?? d.scheme,
+    accent: d.palette.accent,
+  };
 }
 
 export async function buildDesignedCovers(
@@ -42,6 +54,7 @@ export async function buildDesignedCovers(
   format: CoverFormat,
   volumeIndex: number,
   look: 'simple' | 'rich' = 'simple',
+  choice: DesignChoice & { spine_pct?: number } = {},
 ): Promise<DesignedCovers> {
   const sharp = ((await import('sharp')) as unknown as {
     default: (b: Buffer) => {
@@ -58,18 +71,22 @@ export async function buildDesignedCovers(
   const parts = volumeParts({ ...source }, planned, all, v);
   if (!parts.rows.length) throw new CoverDesignError('NO_CHAPTERS', 'That book has no chapters with text.');
 
-  const art = await designedArt({ title: source.title, genreSlug, look });
+  const first = (source.marketing?.['1'] ?? {}) as { back_cover?: string; blurb?: string };
+  const description = `${parts.marketing?.back_cover ?? ''} ${parts.marketing?.blurb ?? ''} ${first.back_cover ?? ''} ${first.blurb ?? ''}`;
+  const design: DesignSpec = resolveDesign({ title: source.title, genreSlug, look, text: description, choice });
+  const art = await designedArt(design);
   if (!art) throw new CoverDesignError('NO_RENDERER', 'The cover could not be drawn on this server.');
   const titling = wrapTitling(source.title, parts.volume);
   const notes: string[] = [];
 
   if (format === 'ebook') {
-    const jacket = await composeCover({ art, title: titling.title, author: source.author, seriesLine: titling.seriesLine });
+    const jacket = await composeCover({ art, title: titling.title, author: source.author, seriesLine: titling.seriesLine, design });
     if (!jacket) throw new CoverDesignError('COVER_FAILED', 'The cover could not be composed.');
     return {
       format,
       front: { buffer: jacket, mime: 'image/jpeg', ext: 'jpg', widthPx: EBOOK_COVER_W, heightPx: EBOOK_COVER_H },
       isbn: null,
+      design: describe(design),
       notes: ['Kindle covers are the front only. Amazon assigns the ebook its own identifier, so there is no barcode.'],
     };
   }
@@ -114,7 +131,8 @@ export async function buildDesignedCovers(
     blurb: parts.marketing?.back_cover || parts.marketing?.blurb || undefined,
     authorBio: parts.bio || undefined,
     isbn: isbnRaw || undefined,
-    backFrame: { genreSlug, look },
+    design,
+    spineSizePct: choice.spine_pct,
     layout,
     ...titling,
   });
@@ -138,7 +156,7 @@ export async function buildDesignedCovers(
   if (!wrap.spineCarriesText) notes.push(`At ${pageCount} pages the spine is too thin to carry type (printers want at least 100), so it is left plain.`);
   if (isbnRaw && !isbn13Digits(isbnRaw)) notes.push('The ISBN entered is not an ISBN-13, so no barcode was drawn. Use the 13-digit number (it starts 978 or 979).');
   if (!isbnRaw) {
-    notes.push('No ISBN entered for this format: the barcode corner is left clear, which is where KDP (or the printer) stamps its own free one.');
+    notes.push('No ISBN entered for this format, so the barcode is not drawn. The white box on the back cover is reserved for it: KDP or the printer prints a free barcode there. Enter your ISBN-13 above to see yours.');
   }
   if (!hard) {
     const check = validateCoverWrap({
@@ -160,5 +178,6 @@ export async function buildDesignedCovers(
     pageCount,
     isbn: isbnRaw || null,
     notes,
+    design: describe(design),
   };
 }

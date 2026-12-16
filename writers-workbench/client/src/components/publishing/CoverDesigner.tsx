@@ -20,6 +20,40 @@ const TARGETS: { format: Format; label: string; hint: string }[] = [
   { format: 'hardcover', label: 'RPI Print hardcover (case wrap)', hint: 'Sized from the printer’s own template at this page count.' },
 ];
 
+export interface DesignChoice {
+  emblem?: string;
+  palette?: string;
+  accent?: string;
+  variant?: number;
+  direction?: string;
+  spine_pct?: number;
+}
+
+const EMBLEMS: [string, string][] = [
+  ['mound', 'Burial mound under the sun'],
+  ['vessel', 'Clay vessel with a woven band'],
+  ['point', 'Stone projectile point'],
+  ['strata', 'Dig site: layers with a buried vessel'],
+  ['columns', 'Columns (ancient world)'],
+  ['hourglass', 'Hourglass (time)'],
+  ['skyline', 'Ruined skyline'],
+  ['mountain', 'Mountain and moon'],
+  ['ring', 'Rings (signal, network)'],
+  ['celestial', 'Crescent and star'],
+];
+
+const SCHEMES: [string, string][] = [
+  ['gold', 'Gold on dark brown'],
+  ['clay', 'Terracotta clay'],
+  ['ochre', 'Ochre and earth'],
+  ['bone', 'Bone on charcoal'],
+  ['forest', 'Forest green'],
+  ['river', 'River teal'],
+  ['dusk', 'Dusk violet'],
+  ['steel', 'Steel blue'],
+  ['crimson', 'Crimson'],
+];
+
 interface Result {
   format: Format;
   volume: number;
@@ -28,6 +62,7 @@ interface Result {
   page_count: number | null;
   isbn: string | null;
   notes: string[];
+  design?: { emblem_label: string; scheme_label: string };
 }
 
 interface Props {
@@ -37,16 +72,32 @@ interface Props {
   isbnsHardcover: Record<string, string>;
   designedInExports: boolean;
   look: 'simple' | 'rich';
+  design?: DesignChoice;
   saving: boolean;
-  onSave: (patch: { isbns?: Record<string, string>; isbns_hardcover?: Record<string, string>; cover_style?: 'art' | 'designed'; cover_look?: 'simple' | 'rich' }) => void;
+  onSave: (patch: { isbns?: Record<string, string>; isbns_hardcover?: Record<string, string>; cover_style?: 'art' | 'designed'; cover_look?: 'simple' | 'rich'; cover_design?: DesignChoice }) => void;
 }
 
-export default function CoverDesigner({ projectId, books, isbns, isbnsHardcover, designedInExports, look: savedLook, saving, onSave }: Props) {
+export default function CoverDesigner({ projectId, books, isbns, isbnsHardcover, designedInExports, look: savedLook, design: savedDesign, saving, onSave }: Props) {
   const [format, setFormat] = useState<Format>('paperback');
   const [volume, setVolume] = useState(books[0]?.index ?? 1);
   const [isbnDraft, setIsbnDraft] = useState<string | null>(null);
   const [result, setResult] = useState<Result | null>(null);
   const [look, setLook] = useState<'simple' | 'rich'>(savedLook);
+  const [emblem, setEmblem] = useState(savedDesign?.emblem ?? 'auto');
+  const [palette, setPalette] = useState(savedDesign?.accent ? 'custom' : savedDesign?.palette ?? 'auto');
+  const [accent, setAccent] = useState(savedDesign?.accent || '#d9b873');
+  const [direction, setDirection] = useState(savedDesign?.direction ?? '');
+  const [variant, setVariant] = useState(savedDesign?.variant ?? 0);
+  const [spinePct, setSpinePct] = useState(savedDesign?.spine_pct ?? 55);
+
+  /** The author's direction, as the server takes it. Left-out fields are chosen from the book. */
+  const choice = (v: number): DesignChoice => ({
+    ...(emblem !== 'auto' ? { emblem } : {}),
+    ...(palette === 'custom' ? { accent } : palette !== 'auto' ? { palette } : {}),
+    ...(direction.trim() ? { direction: direction.trim() } : {}),
+    variant: v,
+    spine_pct: spinePct,
+  });
 
   const target = TARGETS.find((t) => t.format === format)!;
   const print = format !== 'ebook';
@@ -54,12 +105,20 @@ export default function CoverDesigner({ projectId, books, isbns, isbnsHardcover,
   const isbnValue = isbnDraft ?? savedIsbn;
 
   const generate = useMutation({
-    mutationFn: async () => (await apiFetch<ApiEnvelope<Result>>(`/api/publishing/project/${projectId}/cover-design`, {
+    mutationFn: async (v: number) => (await apiFetch<ApiEnvelope<Result>>(`/api/publishing/project/${projectId}/cover-design`, {
       method: 'POST',
-      body: JSON.stringify({ format, volume, look }),
+      body: JSON.stringify({ format, volume, look, ...choice(v) }),
     })).data!,
     onSuccess: setResult,
   });
+
+  /** Draw with the current direction, and remember it so the KDP package and printed copies match. */
+  const run = (v: number) => {
+    setVariant(v);
+    saveIsbn();
+    onSave({ cover_design: choice(v) });
+    generate.mutate(v);
+  };
 
   const saveIsbn = () => {
     if (isbnDraft === null || isbnDraft === savedIsbn) return;
@@ -119,14 +178,65 @@ export default function CoverDesigner({ projectId, books, isbns, isbnsHardcover,
         )}
         <button
           type="button"
-          onClick={() => { saveIsbn(); generate.mutate(); }}
+          onClick={() => run(variant)}
           disabled={generate.isPending || saving}
           className="rounded-lg bg-brand-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-brand-700 disabled:opacity-50"
         >
           {generate.isPending ? 'Designing…' : result ? 'Redesign' : 'Design cover'}
         </button>
       </div>
+      <div className="flex flex-wrap items-end gap-3" data-testid="cover-direction">
+        <label className="text-xs">
+          <span className="mb-0.5 block font-medium">Emblem</span>
+          <select className={sel} value={emblem} onChange={(e) => { setEmblem(e.target.value); setResult(null); }}>
+            <option value="auto">Choose from the book’s description</option>
+            {EMBLEMS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+          </select>
+        </label>
+        <label className="text-xs">
+          <span className="mb-0.5 block font-medium">Colors</span>
+          <select className={sel} value={palette} onChange={(e) => { setPalette(e.target.value); setResult(null); }}>
+            <option value="auto">Automatic</option>
+            {SCHEMES.map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+            <option value="custom">Pick my own…</option>
+          </select>
+        </label>
+        {palette === 'custom' && (
+          <label className="text-xs">
+            <span className="mb-0.5 block font-medium">Accent color</span>
+            <input type="color" aria-label="Accent color" className="h-8 w-14 cursor-pointer rounded border border-gray-300 dark:border-gray-600" value={accent} onChange={(e) => setAccent(e.target.value)} />
+          </label>
+        )}
+        <label className="min-w-[14rem] flex-1 text-xs">
+          <span className="mb-0.5 block font-medium">Direction (optional)</span>
+          <input
+            className={`${sel} w-full`}
+            value={direction}
+            maxLength={300}
+            placeholder="e.g. a clay pot, deep green, nothing military"
+            onChange={(e) => setDirection(e.target.value)}
+          />
+        </label>
+        {print && (
+          <label className="text-xs">
+            <span className="mb-0.5 block font-medium">Spine type size: {spinePct}%</span>
+            <input type="range" aria-label="Spine type size" min={25} max={90} step={5} value={spinePct} onChange={(e) => setSpinePct(Number(e.target.value))} />
+          </label>
+        )}
+        <button
+          type="button"
+          onClick={() => run(variant + 1)}
+          disabled={generate.isPending || saving}
+          className="rounded-lg border border-brand-600 px-3 py-1.5 text-sm font-medium text-brand-700 hover:bg-brand-50 disabled:opacity-50 dark:text-brand-300 dark:hover:bg-gray-800"
+          title="A different fitting idea. With the emblem on automatic, this tries the next-best match for your book."
+        >
+          Redo with a new idea
+        </button>
+      </div>
       <p className="text-[11px] text-gray-500">{target.hint}</p>
+      {result?.design && (
+        <p className="text-[11px] text-gray-500" data-testid="cover-design-chosen">Drawn: {result.design.emblem_label} · {result.design.scheme_label}</p>
+      )}
       {generate.isError && <p className="text-xs text-red-500">{(generate.error as Error).message}</p>}
 
       {result && (

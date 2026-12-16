@@ -15,6 +15,7 @@
  * the length it was guessed to be.
  */
 
+import type { DesignSpec, DesignChoice } from './cover-design.js';
 import JSZip from 'jszip';
 import { bookLabel, bookMatter, seriesLine, volumeTitle, type VolumeInfo } from './bookmatter.js';
 import { buildPrintPdf, gutterInches, TRIM_SIZES, type PrintChapter } from './print-pdf.js';
@@ -68,6 +69,7 @@ export interface PackageSettings {
   isbns_hardcover?: Record<string, string>;
   cover_style?: 'art' | 'designed';
   cover_look?: 'simple' | 'rich';
+  cover_design?: DesignChoice & { spine_pct?: number };
   dedication: string;
   epigraph: string;
   epigraph_attribution: string;
@@ -96,6 +98,8 @@ export interface BuildPackageOptions {
   onlyVolume?: number | null;
   /** For the designed cover's palette and back-cover frame. */
   genreSlug?: string | null;
+  /** The resolved designed-cover look, when the cover is designed by the app. */
+  design?: DesignSpec;
   /** The project's selected cover art. Without it there is no cover of either kind. */
   art?: Buffer | null;
   /** A book's own cover in a series, keyed by volume index as a string; `art` for the rest. */
@@ -441,7 +445,8 @@ export async function buildKdpPackage(opts: BuildPackageOptions): Promise<Packag
         blurb: marketing?.back_cover || marketing?.blurb || undefined,
         authorBio: bio || undefined,
         isbn: isbn || undefined,
-        backFrame: opts.settings.cover_style === 'designed' ? { genreSlug: opts.genreSlug, look: opts.settings.cover_look } : undefined,
+        design: opts.settings.cover_style === 'designed' ? opts.design : undefined,
+        spineSizePct: opts.settings.cover_design?.spine_pct,
         ...wrapTitling(opts.title, volume),
       });
       if (wrap) {
@@ -478,7 +483,7 @@ export async function buildKdpPackage(opts: BuildPackageOptions): Promise<Packag
     let ebookCover: { data: Buffer; ext: 'jpg' | 'png' } | null = null;
     if (art?.length) {
       const t = wrapTitling(opts.title, volume);
-      const jacket = await composeCover({ art, title: t.title, author: opts.author, seriesLine: t.seriesLine });
+      const jacket = await composeCover({ art, title: t.title, author: opts.author, seriesLine: t.seriesLine, design: opts.settings.cover_style === 'designed' ? opts.design : undefined });
       ebookCover = jacket ? { data: jacket, ext: 'jpg' } : { data: art, ext: 'png' };
       dir.file(`${slug(fullTitle)}-ebook-cover.${ebookCover.ext}`, ebookCover.data);
       files.push(`${label}/${slug(fullTitle)}-ebook-cover.${ebookCover.ext}`);

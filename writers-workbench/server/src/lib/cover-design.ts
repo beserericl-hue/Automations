@@ -17,9 +17,22 @@ const SIZE = 1024;
 /** The drawing's height inside the square canvas. The pipeline stretches the art to a square, and the author line sits over its bottom edge, so the frame stops short of it. */
 const HEIGHT = 860;
 
-export type Emblem = 'celestial' | 'ring' | 'skyline' | 'mountain' | 'columns' | 'hourglass';
+export type Emblem = 'celestial' | 'ring' | 'skyline' | 'mountain' | 'columns' | 'hourglass' | 'mound' | 'vessel' | 'point' | 'strata';
+export const EMBLEMS: Emblem[] = ['mound', 'vessel', 'point', 'strata', 'columns', 'hourglass', 'skyline', 'mountain', 'ring', 'celestial'];
+export const EMBLEM_LABELS: Record<Emblem, string> = {
+  mound: 'Burial mound under the sun',
+  vessel: 'Clay vessel with a woven band',
+  point: 'Stone projectile point',
+  strata: 'Dig site: layers with a buried vessel',
+  columns: 'Columns (ancient world)',
+  hourglass: 'Hourglass (time)',
+  skyline: 'Ruined skyline',
+  mountain: 'Mountain and moon',
+  ring: 'Rings (signal, network)',
+  celestial: 'Crescent and star',
+};
 
-interface Palette {
+export interface Palette {
   glow: string;
   accent: string;
   accent2: string;
@@ -35,6 +48,18 @@ const PALETTES: Record<string, Palette> = {
   'ancient-history': { glow: '#33281a', accent: '#e3c27a', accent2: '#947a3c', emblem: 'columns' },
   'metaphysical-romance': { glow: '#2a1838', accent: '#e6c2f0', accent2: '#8c5aa5', emblem: 'celestial' },
   'scifi-romance': { glow: '#1d1a40', accent: '#f0c98b', accent2: '#6f63b5', emblem: 'celestial' },
+};
+/** Colour schemes the author can pick by name. 'auto' follows the genre (or the emblem's own earthy scheme). */
+export const COLOR_SCHEMES: Record<string, { label: string; glow: string; accent: string; accent2: string }> = {
+  gold: { label: 'Gold on dark brown', glow: '#4a2a14', accent: '#e0a458', accent2: '#8a5a2b' },
+  clay: { label: 'Terracotta clay', glow: '#3a1a12', accent: '#d9825b', accent2: '#8d3f26' },
+  ochre: { label: 'Ochre and earth', glow: '#33281a', accent: '#d9b873', accent2: '#8c7440' },
+  bone: { label: 'Bone on charcoal', glow: '#22221f', accent: '#e8e0cd', accent2: '#8d8672' },
+  forest: { label: 'Forest green', glow: '#10281c', accent: '#8fd1a2', accent2: '#3d7a55' },
+  river: { label: 'River teal', glow: '#0f2c33', accent: '#6fe0d0', accent2: '#2f8a83' },
+  dusk: { label: 'Dusk violet', glow: '#2a1838', accent: '#d9b8f0', accent2: '#7d5aa5' },
+  steel: { label: 'Steel blue', glow: '#16283f', accent: '#9fc4e8', accent2: '#4d6f96' },
+  crimson: { label: 'Crimson', glow: '#3a1218', accent: '#e88f98', accent2: '#9a3a45' },
 };
 const FALLBACK: Palette = { glow: '#1f2433', accent: '#d8c9a3', accent2: '#7d7355', emblem: 'mountain' };
 
@@ -108,6 +133,86 @@ function emblemSvg(kind: Emblem, p: Palette, rand: () => number): string {
       s += `<polygon points="${c - 270},${cy - 130} ${c},${cy - 230} ${c + 270},${cy - 130}" fill-opacity="0.6"/>`;
       for (let i = 0; i < 5; i += 1) s += `<rect x="${c - 235 + i * 100}" y="${cy - 110}" width="52" height="270" rx="4"/>`;
       return s + `<rect x="${c - 285}" y="${cy + 165}" width="570" height="26"/><rect x="${c - 300}" y="${cy + 191}" width="600" height="22"/></g>`;
+    }
+    case 'mound': {
+      const base = cy + 175;
+      const dome = (k: number): string => {
+        const top = cy - 45 + k * 46;
+        const l = c - 290 + k * 52;
+        const r = c + 290 - k * 52;
+        return `M ${l} ${base} C ${l + 100 - k * 12} ${base}, ${c - 135 + k * 24} ${top}, ${c} ${top} C ${c + 135 - k * 24} ${top}, ${r - 100 + k * 12} ${base}, ${r} ${base}`;
+      };
+      let s = `<circle cx="${c}" cy="${cy - 70}" r="150" fill="${B}" fill-opacity="0.5" stroke="${A}" stroke-width="3"/>`;
+      s += `<circle cx="${c}" cy="${cy - 70}" r="176" fill="none" stroke="${A}" stroke-opacity="0.45" stroke-width="1.5" stroke-dasharray="3 8"/>`;
+      s += `<g fill="#0c0805" stroke="${A}" stroke-width="2.5" stroke-opacity="0.7"><path d="M ${c - 350} ${base} C ${c - 330} ${base}, ${c - 320} ${cy + 80}, ${c - 285} ${cy + 80} C ${c - 250} ${cy + 80}, ${c - 240} ${base}, ${c - 220} ${base} Z"/>` +
+        `<path d="M ${c + 220} ${base} C ${c + 240} ${base}, ${c + 250} ${cy + 95}, ${c + 285} ${cy + 95} C ${c + 320} ${cy + 95}, ${c + 330} ${base}, ${c + 350} ${base} Z"/></g>`;
+      s += `<path d="${dome(0)} Z" fill="#0c0805" stroke="${A}" stroke-width="4"/>`;
+      s += `<g fill="none" stroke="${A}" stroke-width="2" stroke-opacity="0.65">${dome(1)} ${dome(2)} ${dome(3)}</g>`;
+      s += `<line x1="${c - 355}" y1="${base}" x2="${c + 355}" y2="${base}" stroke="${A}" stroke-width="3"/>`;
+      let dots = '';
+      for (let i = 0; i < 26; i += 1) dots += `<circle cx="${(c - 250 + rand() * 500).toFixed(1)}" cy="${(cy + 40 + rand() * 120).toFixed(1)}" r="${(1.5 + rand() * 2.5).toFixed(1)}"/>`;
+      return s + `<g fill="${A}" fill-opacity="0.55">${dots}</g>`;
+    }
+    case 'vessel': {
+      const body = `M ${c - 82} ${cy - 170} C ${c - 82} ${cy - 130}, ${c - 215} ${cy - 105}, ${c - 220} ${cy - 5} C ${c - 225} ${cy + 85}, ${c - 135} ${cy + 150}, ${c - 98} ${cy + 182} L ${c + 98} ${cy + 182} C ${c + 135} ${cy + 150}, ${c + 225} ${cy + 85}, ${c + 220} ${cy - 5} C ${c + 215} ${cy - 105}, ${c + 82} ${cy - 130}, ${c + 82} ${cy - 170} Z`;
+      let zig = '';
+      const y0 = cy - 62;
+      for (let x = c - 230; x < c + 230; x += 34) zig += `<polygon points="${x},${y0 + 36} ${x + 17},${y0} ${x + 34},${y0 + 36}"/>`;
+      let cord = '';
+      for (let x = c - 260; x < c + 260; x += 22) cord += `<line x1="${x}" y1="${cy + 50}" x2="${x + 70}" y2="${cy + 190}"/>`;
+      return (
+        `<defs><clipPath id="pot"><path d="${body}"/></clipPath></defs>` +
+        `<ellipse cx="${c}" cy="${cy + 188}" rx="150" ry="18" fill="${B}" fill-opacity="0.4"/>` +
+        `<path d="${body}" fill="${B}" fill-opacity="0.45" stroke="${A}" stroke-width="4"/>` +
+        `<g clip-path="url(#pot)"><g fill="${A}" fill-opacity="0.8">${zig}</g>` +
+        `<g stroke="${A}" stroke-width="3"><line x1="${c - 260}" y1="${y0 - 12}" x2="${c + 260}" y2="${y0 - 12}"/><line x1="${c - 260}" y1="${y0 + 48}" x2="${c + 260}" y2="${y0 + 48}"/></g>` +
+        `<g stroke="${A}" stroke-width="1.5" stroke-opacity="0.45">${cord}</g></g>` +
+        `<ellipse cx="${c}" cy="${cy - 170}" rx="96" ry="17" fill="#0c0805" stroke="${A}" stroke-width="4"/>` +
+        `<circle cx="${c}" cy="${cy - 20}" r="262" fill="none" stroke="${A}" stroke-opacity="0.4" stroke-width="1.5" stroke-dasharray="3 9"/>`
+      );
+    }
+    case 'point': {
+      const pt = `M ${c} ${cy - 215} C ${c + 62} ${cy - 135}, ${c + 124} ${cy - 40}, ${c + 114} ${cy + 40} L ${c + 62} ${cy + 96} L ${c + 80} ${cy + 124} L ${c + 38} ${cy + 132} L ${c + 30} ${cy + 198} L ${c - 30} ${cy + 198} L ${c - 38} ${cy + 132} L ${c - 80} ${cy + 124} L ${c - 62} ${cy + 96} L ${c - 114} ${cy + 40} C ${c - 124} ${cy - 40}, ${c - 62} ${cy - 135}, ${c} ${cy - 215} Z`;
+      let flakes = '';
+      for (let i = 0; i < 7; i += 1) {
+        const y = cy - 130 + i * 38;
+        const w = Math.min(100, 28 + i * 16);
+        flakes += `<line x1="${c}" y1="${y + 24}" x2="${c + w}" y2="${y - 6}"/><line x1="${c}" y1="${y + 24}" x2="${c - w}" y2="${y - 6}"/>`;
+      }
+      return (
+        `<circle cx="${c}" cy="${cy - 5}" r="255" fill="none" stroke="${A}" stroke-opacity="0.5" stroke-width="2"/>` +
+        `<circle cx="${c}" cy="${cy - 5}" r="270" fill="none" stroke="${A}" stroke-opacity="0.3" stroke-width="1" stroke-dasharray="3 9"/>` +
+        `<path d="${pt}" fill="${B}" fill-opacity="0.5" stroke="${A}" stroke-width="4" stroke-linejoin="round"/>` +
+        `<g stroke="${A}" stroke-width="1.8" stroke-opacity="0.6" fill="none"><line x1="${c}" y1="${cy - 200}" x2="${c}" y2="${cy + 190}"/>${flakes}</g>`
+      );
+    }
+    case 'strata': {
+      const x0 = c - 290;
+      const x1 = c + 290;
+      const top = cy - 150;
+      const bot = cy + 185;
+      const layers = [0, 58, 120, 190, 262];
+      let bands = '';
+      layers.forEach((off, i) => {
+        const y = top + off;
+        let d = `M ${x0} ${y}`;
+        for (let x = x0; x < x1; x += 58) d += ` Q ${x + 29} ${y + (i % 2 ? 9 : -9)} ${x + 58} ${y}`;
+        bands += `<path d="${d}" fill="none" stroke="${A}" stroke-width="${i === 0 ? 4 : 2}" stroke-opacity="${i === 0 ? 1 : 0.6}"/>`;
+      });
+      let stones = '';
+      for (let i = 0; i < 40; i += 1) stones += `<circle cx="${(x0 + 14 + rand() * 552).toFixed(1)}" cy="${(top + 14 + rand() * 330).toFixed(1)}" r="${(1.5 + rand() * 3).toFixed(1)}"/>`;
+      const vx = c + 40;
+      const vy = top + 205;
+      return (
+        `<defs><clipPath id="cut"><rect x="${x0}" y="${top}" width="${x1 - x0}" height="${bot - top}"/></clipPath></defs>` +
+        `<rect x="${x0}" y="${top}" width="${x1 - x0}" height="${bot - top}" fill="${B}" fill-opacity="0.22"/>` +
+        `<g clip-path="url(#cut)">${bands}<g fill="${A}" fill-opacity="0.45">${stones}</g></g>` +
+        `<path d="M ${vx - 34} ${vy - 52} C ${vx - 34} ${vy - 36}, ${vx - 74} ${vy - 28}, ${vx - 74} ${vy + 6} C ${vx - 74} ${vy + 40}, ${vx - 48} ${vy + 58}, ${vx - 40} ${vy + 62} L ${vx + 40} ${vy + 62} C ${vx + 48} ${vy + 58}, ${vx + 74} ${vy + 40}, ${vx + 74} ${vy + 6} C ${vx + 74} ${vy - 28}, ${vx + 34} ${vy - 36}, ${vx + 34} ${vy - 52} Z" fill="#0c0805" stroke="${A}" stroke-width="3"/>` +
+        `<rect x="${x0}" y="${top}" width="${x1 - x0}" height="${bot - top}" fill="none" stroke="${A}" stroke-width="3"/>` +
+        `<g stroke="${A}" stroke-width="4"><line x1="${x0 - 34}" y1="${top - 6}" x2="${x0 - 34}" y2="${top - 90}"/><line x1="${x1 + 34}" y1="${top - 6}" x2="${x1 + 34}" y2="${top - 90}"/></g>` +
+        `<line x1="${x0 - 34}" y1="${top - 70}" x2="${x1 + 34}" y2="${top - 70}" stroke="${A}" stroke-width="2" stroke-opacity="0.7"/>` +
+        `<g fill="${A}"><polygon points="${x0 - 34},${top - 96} ${x0 - 22},${top - 80} ${x0 - 46},${top - 80}"/><polygon points="${x1 + 34},${top - 96} ${x1 + 46},${top - 80} ${x1 + 22},${top - 80}"/></g>`
+      );
     }
     case 'hourglass':
     default:
@@ -209,29 +314,180 @@ export function paletteFor(genreSlug: string | null | undefined): Palette {
   return PALETTES[String(genreSlug ?? '')] ?? FALLBACK;
 }
 
-/** The square cover picture, as PNG, or null when sharp is unavailable. */
-export async function designedArt(opts: { title: string; genreSlug?: string | null; look?: Look }): Promise<Buffer | null> {
+// --- What the author can direct -------------------------------------------------------------
+
+/** The author's direction for a redo. Anything left out is chosen from the book itself. */
+export interface DesignChoice {
+  /** An emblem name, or 'auto' / absent to choose from the description. */
+  emblem?: string;
+  /** A colour scheme name from COLOR_SCHEMES, or 'auto' / absent. */
+  palette?: string;
+  /** A custom accent colour (#rrggbb); wins over `palette`. */
+  accent?: string;
+  /** Redo counter: a new number gives a new variation (and, in auto, the next-best emblem). */
+  variant?: number;
+  /** Free words: "a burial mound at dawn, green". Matched against emblems and colour names. */
+  direction?: string;
+}
+
+/** Everything needed to draw the front art and the frame, so the front, back and exports agree. */
+export interface DesignSpec {
+  palette: Palette;
+  emblem: Emblem;
+  look: Look;
+  seed: string;
+  /** Name of the colour scheme used, or 'genre' / 'custom'. */
+  scheme: string;
+}
+
+const EMBLEM_WORDS: Record<Emblem, string[]> = {
+  mound: ['mound', 'burial', 'earthwork', 'tumulus', 'grave', 'cemeter', 'ossuar', 'bones', 'remains', 'repatriat', 'ancestor', 'indigenous', 'native', 'tribal', 'tribe', 'piscataway', 'algonquin', 'haudenosaunee', 'cherokee', 'navajo', 'dine', 'ancestral', 'sacred'],
+  vessel: ['ceramic', 'pottery', 'potter', 'clay', 'vessel', 'urn', 'sherd', 'basket', 'weav'],
+  point: ['arrowhead', 'projectile', 'flint', 'lithic', 'spear', 'knap', 'chert', 'obsidian', 'stone tool', 'hunter'],
+  strata: ['excavat', 'dig', 'archaeolog', 'anthropolog', 'stratigraph', 'artifact', 'museum', 'trowel', 'layers', 'millennia', 'thousand years', 'archive'],
+  columns: ['roman', 'rome', 'empire', 'republic', 'senate', 'temple', 'greek', 'athens', 'pharaoh', 'ancient'],
+  hourglass: ['time travel', 'clock', 'century', 'centuries', 'hourglass', 'timeline'],
+  skyline: ['city', 'ruin', 'apocalyp', 'wasteland', 'collapse', 'survivor'],
+  mountain: ['mountain', 'expedition', 'frontier', 'wilderness', 'summit', 'trail'],
+  ring: ['network', 'signal', 'algorithm', 'data', 'machine', 'orbit', 'artificial'],
+  celestial: ['star', 'moon', 'cosmic', 'galaxy', 'planet', 'romance', 'love'],
+};
+
+const COLOR_WORDS: [string, string[]][] = [
+  ['crimson', ['crimson', 'blood', 'scarlet', 'maroon', 'red']],
+  ['clay', ['terracotta', 'orange', 'rust', 'copper']],
+  ['ochre', ['ochre', 'sand', 'yellow', 'tan']],
+  ['gold', ['gold', 'golden', 'brown', 'amber']],
+  ['bone', ['bone', 'ivory', 'white', 'grey', 'gray', 'charcoal', 'silver']],
+  ['forest', ['green', 'forest', 'moss', 'olive']],
+  ['river', ['teal', 'turquoise', 'river', 'aqua', 'cyan']],
+  ['dusk', ['purple', 'violet', 'lavender', 'dusk', 'plum']],
+  ['steel', ['blue', 'navy', 'steel', 'indigo']],
+];
+
+/** An emblem's own earthy scheme when the author has not chosen colours, so a dig does not come out as a space opera. */
+const EMBLEM_SCHEME: Partial<Record<Emblem, string>> = { mound: 'ochre', vessel: 'clay', point: 'bone', strata: 'gold' };
+
+function words(text: string): string {
+  return ` ${text.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ')} `;
+}
+
+function score(text: string, list: string[]): number {
+  let n = 0;
+  for (const w of list) {
+    let from = 0;
+    for (;;) {
+      const at = text.indexOf(w, from);
+      if (at < 0) break;
+      n += 1;
+      from = at + w.length;
+    }
+  }
+  return n;
+}
+
+function mix(hex: string, toward: string, t: number): string {
+  const a = hex.replace('#', '');
+  const b = toward.replace('#', '');
+  const ch = (i: number): string =>
+    Math.round(parseInt(a.slice(i, i + 2), 16) * (1 - t) + parseInt(b.slice(i, i + 2), 16) * t).toString(16).padStart(2, '0');
+  return `#${ch(0)}${ch(2)}${ch(4)}`;
+}
+
+/**
+ * The emblems that suit a book, best first, from its words. Direction counts twelve times a word in
+ * the description. Always at least one entry (the genre's own emblem when the words say nothing).
+ */
+export function rankEmblems(text: string, direction: string, genreSlug: string | null | undefined): Emblem[] {
+  const body = words(text);
+  const dir = words(direction);
+  const scored = EMBLEMS.map((e, i) => ({ e, i, n: score(body, EMBLEM_WORDS[e]) + score(dir, EMBLEM_WORDS[e]) * 12 }))
+    .filter((x) => x.n > 0)
+    .sort((a, b) => b.n - a.n || a.i - b.i)
+    .map((x) => x.e);
+  return scored.length ? scored.slice(0, 4) : [paletteFor(genreSlug).emblem];
+}
+
+/**
+ * Turn the author's choices (all optional) and the book's own words into one concrete design.
+ * Nothing is random except what the title and redo counter seed, so the same inputs always draw
+ * the same cover.
+ */
+export function resolveDesign(opts: {
+  title: string;
+  genreSlug?: string | null;
+  look?: Look;
+  /** The book's description or back-cover copy: what `auto` reads. */
+  text?: string;
+  choice?: DesignChoice;
+}): DesignSpec {
+  const ch = opts.choice ?? {};
+  const variant = Math.max(0, Math.floor(Number(ch.variant) || 0));
+  const direction = String(ch.direction ?? '').slice(0, 300);
+  const known = EMBLEMS.includes(ch.emblem as Emblem);
+  const ranked = rankEmblems(`${opts.title} ${opts.text ?? ''}`, direction, opts.genreSlug);
+  const emblem: Emblem = known ? (ch.emblem as Emblem) : ranked[variant % ranked.length];
+
+  const base = paletteFor(opts.genreSlug);
+  let palette: Palette = { ...base, emblem };
+  let scheme = 'genre';
+  const accent = /^#[0-9a-fA-F]{6}$/.test(String(ch.accent ?? '')) ? String(ch.accent).toLowerCase() : null;
+  let name: string | null = ch.palette && ch.palette !== 'auto' && COLOR_SCHEMES[ch.palette] ? ch.palette : null;
+  if (!accent && !name && direction) {
+    const dir = words(direction);
+    name = COLOR_WORDS.find(([, list]) => list.some((w) => dir.includes(` ${w} `)))?.[0] ?? null;
+  }
+  if (accent) {
+    palette = { glow: mix(accent, '#000000', 0.82), accent, accent2: mix(accent, '#000000', 0.5), emblem };
+    scheme = 'custom';
+  } else {
+    if (!name && EMBLEM_SCHEME[emblem] && ranked.includes(emblem)) name = EMBLEM_SCHEME[emblem]!;
+    if (name && COLOR_SCHEMES[name]) {
+      const c = COLOR_SCHEMES[name];
+      palette = { glow: c.glow, accent: c.accent, accent2: c.accent2, emblem };
+      scheme = name;
+    }
+  }
+  return {
+    palette,
+    emblem,
+    look: opts.look === 'rich' ? 'rich' : 'simple',
+    seed: `${opts.title}|${opts.genreSlug ?? ''}${variant ? `|v${variant}` : ''}`,
+    scheme,
+  };
+}
+
+type Sharp = (b: Buffer) => { png(): { toBuffer(): Promise<Buffer> } };
+async function loadSharp(): Promise<Sharp> {
+  const mod = (await import('sharp')) as unknown as { default?: Sharp };
+  return mod.default ?? (mod as unknown as Sharp);
+}
+
+/** Make the emblem fill more of the page now that no frame shares the canvas. */
+const EMBLEM_SCALE = 1.18;
+
+/** The square cover picture, as PNG, or null when sharp is unavailable. The frame is drawn separately, around the whole panel. */
+export async function designedArt(spec: DesignSpec): Promise<Buffer | null> {
   try {
-    const mod = (await import('sharp')) as unknown as { default?: (b: Buffer) => { png(): { toBuffer(): Promise<Buffer> } } };
-    const sharp = mod.default ?? (mod as unknown as (b: Buffer) => { png(): { toBuffer(): Promise<Buffer> } });
-    const p = paletteFor(opts.genreSlug);
-    const look: Look = opts.look === 'rich' ? 'rich' : 'simple';
-    const rand = rng(`${opts.title}|${opts.genreSlug ?? ''}`);
+    const sharp = await loadSharp();
+    const p = spec.palette;
+    const rand = rng(spec.seed);
+    const cx = SIZE / 2;
+    const cy = HEIGHT / 2 + 16;
     let dust = '';
-    for (let i = 0; i < (opts.look === 'rich' ? 320 : 170); i += 1) {
-      const x = 110 + rand() * (SIZE - 220);
-      const y = 110 + rand() * (HEIGHT - 220);
+    for (let i = 0; i < (spec.look === 'rich' ? 320 : 170); i += 1) {
+      const x = 60 + rand() * (SIZE - 120);
+      const y = 60 + rand() * (SIZE - 120);
       const r = rand() < 0.08 ? 2.6 : rand() * 1.4 + 0.5;
-      dust += `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${r.toFixed(2)}" fill="${p.accent}" fill-opacity="${(0.25 + rand() * 0.6).toFixed(2)}"/>`;
+      dust += `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${r.toFixed(2)}" fill="${p.accent}" fill-opacity="${(0.2 + rand() * 0.55).toFixed(2)}"/>`;
     }
     const svg =
       `<svg xmlns="http://www.w3.org/2000/svg" width="${SIZE}" height="${SIZE}" viewBox="0 0 ${SIZE} ${SIZE}">` +
-      `<defs><radialGradient id="g" cx="50%" cy="42%" r="62%"><stop offset="0" stop-color="${p.glow}"/><stop offset="0.7" stop-color="${OUTER}"/><stop offset="1" stop-color="${OUTER}"/></radialGradient></defs>` +
+      `<defs><radialGradient id="g" cx="50%" cy="46%" r="62%"><stop offset="0" stop-color="${p.glow}"/><stop offset="0.7" stop-color="${OUTER}"/><stop offset="1" stop-color="${OUTER}"/></radialGradient></defs>` +
       `<rect width="${SIZE}" height="${SIZE}" fill="url(#g)"/>` +
       dust +
-      (look === 'rich' ? richBackdrop(p) : '') +
-      emblemSvg(p.emblem, p, rand) +
-      frameSvg(p, SIZE, HEIGHT, look) +
+      (spec.look === 'rich' ? richBackdrop(p) : '') +
+      `<g transform="translate(${cx} ${cy}) scale(${EMBLEM_SCALE}) translate(${-cx} ${-cy})">${emblemSvg(spec.emblem, p, rand)}</g>` +
       '</svg>';
     return await sharp(Buffer.from(svg)).png().toBuffer();
   } catch {
@@ -240,25 +496,17 @@ export async function designedArt(opts: { title: string; genreSlug?: string | nu
 }
 
 /**
- * The same frame, sized to a whole back-cover panel, on a transparent ground. The panel keeps the
- * front's frame design (scaled to the panel's width) so the two covers read as one object.
+ * The frame, sized to a whole cover panel on a transparent ground. The back and the front use the
+ * very same call at the very same size, so they match exactly.
  */
-export async function designedBackFrame(opts: {
-  genreSlug?: string | null;
-  look?: Look;
-  widthPx: number;
-  heightPx: number;
-}): Promise<Buffer | null> {
+export async function designedFrame(spec: DesignSpec, widthPx: number, heightPx: number): Promise<Buffer | null> {
   try {
-    const mod = (await import('sharp')) as unknown as { default?: (b: Buffer) => { png(): { toBuffer(): Promise<Buffer> } } };
-    const sharp = mod.default ?? (mod as unknown as (b: Buffer) => { png(): { toBuffer(): Promise<Buffer> } });
-    const p = paletteFor(opts.genreSlug);
-    const look: Look = opts.look === 'rich' ? 'rich' : 'simple';
-    const scale = opts.widthPx / SIZE;
-    const hUnits = opts.heightPx / scale;
+    const sharp = await loadSharp();
+    const scale = widthPx / SIZE;
+    const hUnits = heightPx / scale;
     const svg =
-      `<svg xmlns="http://www.w3.org/2000/svg" width="${opts.widthPx}" height="${opts.heightPx}" viewBox="0 0 ${SIZE} ${hUnits.toFixed(2)}">` +
-      frameSvg(p, SIZE, hUnits, look) +
+      `<svg xmlns="http://www.w3.org/2000/svg" width="${widthPx}" height="${heightPx}" viewBox="0 0 ${SIZE} ${hUnits.toFixed(2)}">` +
+      frameSvg(spec.palette, SIZE, hUnits, spec.look) +
       '</svg>';
     return await sharp(Buffer.from(svg)).png().toBuffer();
   } catch {
