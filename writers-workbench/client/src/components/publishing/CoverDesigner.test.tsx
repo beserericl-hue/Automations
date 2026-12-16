@@ -9,7 +9,7 @@ vi.mock('../../lib/api', () => ({ apiFetch: (...a: unknown[]) => apiFetch(...a) 
 function setup(onSave = vi.fn()) {
   render(
     <QueryClientProvider client={new QueryClient()}>
-      <CoverDesigner projectId="p1" books={[{ index: 1, title: 'Book' }]} isbns={{}} isbnsHardcover={{}} designedInExports={false} saving={false} onSave={onSave} />
+      <CoverDesigner projectId="p1" books={[{ index: 1, title: 'Book' }]} isbns={{}} isbnsHardcover={{}} designedInExports={false} look="simple" saving={false} onSave={onSave} />
     </QueryClientProvider>,
   );
   return onSave;
@@ -30,15 +30,24 @@ describe('CoverDesigner', () => {
     expect(screen.getByRole('option', { name: /Amazon KDP paperback/ })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Design cover' }));
     await waitFor(() => screen.getByTestId('cover-design-result'));
-    expect(JSON.parse(apiFetch.mock.calls[0][1].body)).toEqual({ format: 'paperback', volume: 1 });
+    expect(JSON.parse(apiFetch.mock.calls[0][1].body)).toEqual({ format: 'paperback', volume: 1, look: 'simple' });
     expect(screen.getByAltText('Front cover')).toBeTruthy();
     expect(screen.getByAltText(/Full wrap/)).toBeTruthy();
     expect(screen.getByText('No ISBN entered')).toBeTruthy();
   });
 
+  it('saves the chosen design and asks for it', async () => {
+    apiFetch.mockResolvedValue({ data: { format: 'ebook', volume: 1, page_count: null, isbn: null, notes: [], front: { url: 'u', width_px: 1, height_px: 1 }, wrap: null } });
+    const onSave = setup();
+    fireEvent.change(screen.getByLabelText('Design'), { target: { value: 'rich' } });
+    expect(onSave).toHaveBeenCalledWith({ cover_look: 'rich' });
+    fireEvent.click(screen.getByRole('button', { name: 'Design cover' }));
+    await waitFor(() => expect(JSON.parse(apiFetch.mock.calls[0][1].body).look).toBe('rich'));
+  });
+
   it('hides the ISBN box for Kindle and saves the toggle', () => {
     const onSave = setup();
-    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'ebook' } });
+    fireEvent.change(screen.getByLabelText('Publisher / format'), { target: { value: 'ebook' } });
     expect(screen.queryByPlaceholderText(/978/)).toBeNull();
     fireEvent.click(screen.getByRole('checkbox'));
     expect(onSave).toHaveBeenCalledWith({ cover_style: 'designed' });

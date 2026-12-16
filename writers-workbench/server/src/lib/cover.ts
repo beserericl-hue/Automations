@@ -32,6 +32,7 @@ import { dirname, join } from 'path';
 import { fileURLToPath } from 'url';
 import { logger } from './logger.js';
 import { ean13Bars, isbn13Digits } from './barcode.js';
+import { designedBackFrame, type Look } from './cover-design.js';
 
 /** The ebook jacket's exact pixel size. Exported so a caller can validate what it was handed
  *  rather than assume it — the fallback path returns raw art at an unknown size. */
@@ -475,6 +476,8 @@ export interface CoverWrapOptions {
   /** This format's own ISBN-13. A valid one is drawn as a barcode in KDP's reserved corner; without
    *  one the corner is left clear, which is what KDP and the printers stamp their own onto. */
   isbn?: string;
+  /** Repeat the front's frame around the back cover (the designed covers). */
+  backFrame?: { genreSlug?: string | null; look?: Look };
 }
 
 export interface CoverWrapResult {
@@ -571,11 +574,13 @@ export async function composeCoverWrap(opts: CoverWrapOptions): Promise<CoverWra
       .toBuffer();
 
     // Back-cover text, set as glyph outlines for the same reason the front is: no system fonts.
-    const backX = px(backLeftIn + SAFE_MARGIN_IN);
-    const backW = px(L.panelWIn) - px(SAFE_MARGIN_IN + BLEED_IN) * 2;
+    // Inside a frame the type and barcode sit well in from it; without one, KDP's safe margin.
+    const inset = opts.backFrame ? 0.95 : SAFE_MARGIN_IN;
+    const backX = px(backLeftIn + inset);
+    const backW = opts.backFrame ? px(L.panelWIn) - px(inset) * 2 : px(L.panelWIn) - px(SAFE_MARGIN_IN + BLEED_IN) * 2;
     const SIZE = 34;
     // The barcode zone is a hard floor for the text block.
-    const barcodeTop = H - px(L.edgeIn + SAFE_MARGIN_IN + BARCODE_H_IN) - px(0.15);
+    const barcodeTop = H - px(L.edgeIn + inset + BARCODE_H_IN) - px(0.15);
     // The author line above the barcode: whole sentences only. A fixed character cut printed
     // "…the Maryland Historical Society brough" on a back cover. A jacket carries the full bio on
     // its back flap, so its back cover leaves the line out.
@@ -597,7 +602,7 @@ export async function composeCoverWrap(opts: CoverWrapOptions): Promise<CoverWra
     // The blurb stops a line above the bio, so the two never overlap however long either is.
     const blurbFloor = bioLines.length ? bioTop - SIZE * 1.42 * 1.5 : barcodeTop;
     const lines = wrapLines(font, opts.blurb || '', backW, SIZE);
-    const maxLines = Math.max(0, Math.floor((blurbFloor - px(L.edgeIn + 1.2)) / (SIZE * 1.42)));
+    const maxLines = Math.max(0, Math.floor((blurbFloor - px(L.edgeIn + (opts.backFrame ? 1.65 : 1.2))) / (SIZE * 1.42)));
     const shown = lines.slice(0, maxLines);
 
     const paths: string[] = [];
@@ -612,7 +617,7 @@ export async function composeCoverWrap(opts: CoverWrapOptions): Promise<CoverWra
     // and mixing sizes across a single opentype.js instance is what corrupts its variable-font
     // state. The back cover is a different size again, so it starts clean.
     const backFont = newFontInstance() ?? font;
-    let y = px(L.edgeIn + 1.2);
+    let y = px(L.edgeIn + (opts.backFrame ? 1.65 : 1.2));
     for (const line of shown) {
       if (line) setLine(backFont, line, backX, y, SIZE);
       y += SIZE * 1.42;
@@ -680,8 +685,8 @@ export async function composeCoverWrap(opts: CoverWrapOptions): Promise<CoverWra
     if (digits) {
       const bw = px(BARCODE_W_IN);
       const bh = px(BARCODE_H_IN);
-      const bx = px(spineLeftIn) - px(SAFE_MARGIN_IN) - bw;
-      const by = H - px(L.edgeIn + SAFE_MARGIN_IN) - bh;
+      const bx = px(spineLeftIn) - px(inset) - bw;
+      const by = H - px(L.edgeIn + inset) - bh;
       const { svg, barBottom } = ean13Bars(digits, bx, by, bw, bh);
       const label = `ISBN ${digits.slice(0, 3)}-${digits.slice(3, 4)}-${digits.slice(4, 10)}-${digits.slice(10, 12)}-${digits.slice(12)}`;
       const bf = newFontInstance() ?? font;
@@ -700,10 +705,14 @@ export async function composeCoverWrap(opts: CoverWrapOptions): Promise<CoverWra
         '</svg>',
     );
 
+    const backFrameBuf = opts.backFrame
+      ? await designedBackFrame({ ...opts.backFrame, widthPx: px(L.panelWIn), heightPx: px(L.panelHIn) })
+      : null;
     const png = await sharp({
       create: { width: W, height: H, channels: 3, background: BG },
     })
       .composite([
+        ...(backFrameBuf ? [{ input: backFrameBuf, top: px(L.edgeIn), left: px(backLeftIn) }] : []),
         { input: artBuf, top: px(L.edgeIn), left: frontLeft },
         { input: overlay, top: 0, left: 0 },
       ])

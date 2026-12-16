@@ -41,6 +41,7 @@ export async function buildDesignedCovers(
   genreSlug: string | null,
   format: CoverFormat,
   volumeIndex: number,
+  look: 'simple' | 'rich' = 'simple',
 ): Promise<DesignedCovers> {
   const sharp = ((await import('sharp')) as unknown as {
     default: (b: Buffer) => {
@@ -57,7 +58,7 @@ export async function buildDesignedCovers(
   const parts = volumeParts({ ...source }, planned, all, v);
   if (!parts.rows.length) throw new CoverDesignError('NO_CHAPTERS', 'That book has no chapters with text.');
 
-  const art = await designedArt({ title: source.title, genreSlug });
+  const art = await designedArt({ title: source.title, genreSlug, look });
   if (!art) throw new CoverDesignError('NO_RENDERER', 'The cover could not be drawn on this server.');
   const titling = wrapTitling(source.title, parts.volume);
   const notes: string[] = [];
@@ -113,6 +114,7 @@ export async function buildDesignedCovers(
     blurb: parts.marketing?.back_cover || parts.marketing?.blurb || undefined,
     authorBio: parts.bio || undefined,
     isbn: isbnRaw || undefined,
+    backFrame: { genreSlug, look },
     layout,
     ...titling,
   });

@@ -36,15 +36,17 @@ interface Props {
   isbns: Record<string, string>;
   isbnsHardcover: Record<string, string>;
   designedInExports: boolean;
+  look: 'simple' | 'rich';
   saving: boolean;
-  onSave: (patch: { isbns?: Record<string, string>; isbns_hardcover?: Record<string, string>; cover_style?: 'art' | 'designed' }) => void;
+  onSave: (patch: { isbns?: Record<string, string>; isbns_hardcover?: Record<string, string>; cover_style?: 'art' | 'designed'; cover_look?: 'simple' | 'rich' }) => void;
 }
 
-export default function CoverDesigner({ projectId, books, isbns, isbnsHardcover, designedInExports, saving, onSave }: Props) {
+export default function CoverDesigner({ projectId, books, isbns, isbnsHardcover, designedInExports, look: savedLook, saving, onSave }: Props) {
   const [format, setFormat] = useState<Format>('paperback');
   const [volume, setVolume] = useState(books[0]?.index ?? 1);
   const [isbnDraft, setIsbnDraft] = useState<string | null>(null);
   const [result, setResult] = useState<Result | null>(null);
+  const [look, setLook] = useState<'simple' | 'rich'>(savedLook);
 
   const target = TARGETS.find((t) => t.format === format)!;
   const print = format !== 'ebook';
@@ -54,7 +56,7 @@ export default function CoverDesigner({ projectId, books, isbns, isbnsHardcover,
   const generate = useMutation({
     mutationFn: async () => (await apiFetch<ApiEnvelope<Result>>(`/api/publishing/project/${projectId}/cover-design`, {
       method: 'POST',
-      body: JSON.stringify({ format, volume }),
+      body: JSON.stringify({ format, volume, look }),
     })).data!,
     onSuccess: setResult,
   });
@@ -77,6 +79,22 @@ export default function CoverDesigner({ projectId, books, isbns, isbnsHardcover,
           <span className="mb-0.5 block font-medium">Publisher / format</span>
           <select className={sel} value={format} onChange={(e) => { setFormat(e.target.value as Format); setResult(null); setIsbnDraft(null); }}>
             {TARGETS.map((t) => <option key={t.format} value={t.format}>{t.label}</option>)}
+          </select>
+        </label>
+        <label className="text-xs">
+          <span className="mb-0.5 block font-medium">Design</span>
+          <select
+            className={sel}
+            value={look}
+            onChange={(e) => {
+              const v = e.target.value as 'simple' | 'rich';
+              setLook(v);
+              setResult(null);
+              onSave({ cover_look: v });
+            }}
+          >
+            <option value="simple">Simple: clean line art</option>
+            <option value="rich">Richer: ornate frame, rays, flourishes</option>
           </select>
         </label>
         {books.length > 1 && (

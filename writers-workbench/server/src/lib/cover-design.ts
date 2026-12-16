@@ -120,24 +120,88 @@ function emblemSvg(kind: Emblem, p: Palette, rand: () => number): string {
   }
 }
 
-/** The frame: a double rule with a diamond at each corner and a flourish at the middle of each side. */
-function frameSvg(p: Palette): string {
+export type Look = 'simple' | 'rich';
+
+/** A spiral flourish curling out of a corner, in design units, pointing into the page. */
+function curl(x: number, y: number, sx: number, sy: number, accent: string): string {
+  const pt = (dx: number, dy: number): string => `${(x + sx * dx).toFixed(1)} ${(y + sy * dy).toFixed(1)}`;
+  return (
+    `<g fill="none" stroke="${accent}" stroke-width="2" stroke-linecap="round">` +
+    `<path d="M ${pt(26, 26)} C ${pt(70, 20)} ${pt(110, 40)} ${pt(112, 78)} C ${pt(114, 104)} ${pt(92, 112)} ${pt(80, 98)} C ${pt(70, 86)} ${pt(80, 72)} ${pt(92, 76)}"/>` +
+    `<path d="M ${pt(26, 26)} C ${pt(20, 70)} ${pt(40, 110)} ${pt(78, 112)} C ${pt(104, 114)} ${pt(112, 92)} ${pt(98, 80)} C ${pt(86, 70)} ${pt(72, 80)} ${pt(76, 92)}"/>` +
+    `<path d="M ${pt(40, 12)} C ${pt(70, 8)} ${pt(96, 18)} ${pt(120, 12)}" stroke-opacity="0.6"/>` +
+    `<path d="M ${pt(12, 40)} C ${pt(8, 70)} ${pt(18, 96)} ${pt(12, 120)}" stroke-opacity="0.6"/></g>` +
+    `<circle cx="${(x + sx * 92).toFixed(1)}" cy="${(y + sy * 92).toFixed(1)}" r="4" fill="${accent}"/>`
+  );
+}
+
+/**
+ * The frame, in design units (a page `W` wide and `H` tall): a double rule with a diamond at each
+ * corner and at the middle of each side. The rich look adds a third rule, a spiral flourish at each
+ * corner, a chain of dots along the inner rule and a lozenge at the side middles.
+ */
+export function frameSvg(p: Palette, W: number, H: number, look: Look): string {
   const m = 70;
   const m2 = 92;
   const lo = m;
-  const hi = SIZE - m;
-  const vhi = HEIGHT - m;
+  const hi = W - m;
+  const vhi = H - m;
   let s = `<g fill="none" stroke="${p.accent}" stroke-opacity="0.9">`;
   s += `<rect x="${lo}" y="${lo}" width="${hi - lo}" height="${vhi - lo}" stroke-width="4"/>`;
-  s += `<rect x="${m2}" y="${m2}" width="${SIZE - m2 * 2}" height="${HEIGHT - m2 * 2}" stroke-width="1.5" stroke-opacity="0.7"/>`;
+  s += `<rect x="${m2}" y="${m2}" width="${W - m2 * 2}" height="${H - m2 * 2}" stroke-width="1.5" stroke-opacity="0.7"/>`;
+  if (look === 'rich') {
+    s += `<rect x="${m2 + 12}" y="${m2 + 12}" width="${W - (m2 + 12) * 2}" height="${H - (m2 + 12) * 2}" stroke-width="1" stroke-opacity="0.45" stroke-dasharray="2 7" stroke-linecap="round"/>`;
+  }
   s += '</g>';
   const corner = (x: number, y: number, sx: number, sy: number): string =>
     `<g fill="none" stroke="${p.accent}" stroke-width="2.5"><path d="M ${x} ${y + sy * 70} Q ${x} ${y} ${x + sx * 70} ${y}"/><path d="M ${x + sx * 14} ${y + sy * 90} Q ${x + sx * 14} ${y + sy * 14} ${x + sx * 90} ${y + sy * 14}" stroke-opacity="0.6"/></g>` +
-    `<g fill="${p.accent}"><polygon points="${x + sx * 22},${y + sy * 22} ${x + sx * 36},${y + sy * 14} ${x + sx * 50},${y + sy * 22} ${x + sx * 36},${y + sy * 30}"/></g>`;
+    `<g fill="${p.accent}"><polygon points="${x + sx * 22},${y + sy * 22} ${x + sx * 36},${y + sy * 14} ${x + sx * 50},${y + sy * 22} ${x + sx * 36},${y + sy * 30}"/></g>` +
+    (look === 'rich' ? curl(x, y, sx, sy, p.accent) : '');
   s += corner(lo, lo, 1, 1) + corner(hi, lo, -1, 1) + corner(lo, vhi, 1, -1) + corner(hi, vhi, -1, -1);
-  const mid = SIZE / 2;
-  s += `<g fill="${p.accent}"><polygon points="${mid - 14},${lo} ${mid},${lo - 12} ${mid + 14},${lo} ${mid},${lo + 12}"/><polygon points="${mid - 14},${vhi} ${mid},${vhi - 12} ${mid + 14},${vhi} ${mid},${vhi + 12}"/></g>`;
-  return s;
+  const mid = W / 2;
+  const midY = H / 2;
+  const lozenge = (cx: number, cy: number, rx: number, ry: number): string =>
+    `<polygon points="${cx - rx},${cy} ${cx},${cy - ry} ${cx + rx},${cy} ${cx},${cy + ry}"/>`;
+  s += `<g fill="${p.accent}">${lozenge(mid, lo, 14, 12)}${lozenge(mid, vhi, 14, 12)}`;
+  if (look === 'rich') {
+    s += `${lozenge(lo, midY, 12, 14)}${lozenge(hi, midY, 12, 14)}`;
+    for (let i = 1; i <= 3; i += 1) {
+      const d = 34 * i + 10;
+      s += `<circle cx="${mid - d}" cy="${lo}" r="3"/><circle cx="${mid + d}" cy="${lo}" r="3"/><circle cx="${mid - d}" cy="${vhi}" r="3"/><circle cx="${mid + d}" cy="${vhi}" r="3"/>`;
+      s += `<circle cx="${lo}" cy="${midY - d}" r="3"/><circle cx="${lo}" cy="${midY + d}" r="3"/><circle cx="${hi}" cy="${midY - d}" r="3"/><circle cx="${hi}" cy="${midY + d}" r="3"/>`;
+    }
+  }
+  return s + '</g>';
+}
+
+/** Extra background for the rich look: rays and rings behind the emblem, and swags beneath it. */
+function richBackdrop(p: Palette): string {
+  const cx = SIZE / 2;
+  const cy = HEIGHT / 2 + 16;
+  let s = `<g stroke="${p.accent}" stroke-opacity="0.16" stroke-width="1.5">`;
+  for (let i = 0; i < 48; i += 1) {
+    const a = (Math.PI * 2 * i) / 48;
+    s += `<line x1="${(cx + Math.cos(a) * 260).toFixed(1)}" y1="${(cy + Math.sin(a) * 260).toFixed(1)}" x2="${(cx + Math.cos(a) * 372).toFixed(1)}" y2="${(cy + Math.sin(a) * 372).toFixed(1)}"/>`;
+  }
+  s += '</g>';
+  s += `<g fill="none" stroke="${p.accent}"><circle cx="${cx}" cy="${cy}" r="256" stroke-opacity="0.5" stroke-width="2"/><circle cx="${cx}" cy="${cy}" r="268" stroke-opacity="0.3" stroke-width="1" stroke-dasharray="3 9"/></g>`;
+  // A vine along the lower rule, mirrored.
+  const y0 = HEIGHT - 150;
+  const vine = (dir: number): string => {
+    const x0 = cx;
+    let d = `M ${x0} ${y0}`;
+    for (let i = 0; i < 4; i += 1) {
+      const x1 = x0 + dir * (60 + i * 90);
+      d += ` Q ${x0 + dir * (30 + i * 90)} ${y0 + (i % 2 ? -26 : 26)} ${x1} ${y0}`;
+    }
+    let leaves = '';
+    for (let i = 0; i < 4; i += 1) {
+      const lx = x0 + dir * (60 + i * 90);
+      leaves += `<ellipse cx="${lx}" cy="${y0 - 16}" rx="7" ry="14" transform="rotate(${dir * 30} ${lx} ${y0 - 16})"/>`;
+    }
+    return `<path d="${d}" fill="none" stroke="${p.accent}" stroke-opacity="0.7" stroke-width="2.5"/><g fill="${p.accent2}" fill-opacity="0.8">${leaves}</g>`;
+  };
+  return s + vine(1) + vine(-1);
 }
 
 /** The genre key a project's slug maps to; anything unknown gets the neutral design. */
@@ -146,14 +210,15 @@ export function paletteFor(genreSlug: string | null | undefined): Palette {
 }
 
 /** The square cover picture, as PNG, or null when sharp is unavailable. */
-export async function designedArt(opts: { title: string; genreSlug?: string | null }): Promise<Buffer | null> {
+export async function designedArt(opts: { title: string; genreSlug?: string | null; look?: Look }): Promise<Buffer | null> {
   try {
     const mod = (await import('sharp')) as unknown as { default?: (b: Buffer) => { png(): { toBuffer(): Promise<Buffer> } } };
     const sharp = mod.default ?? (mod as unknown as (b: Buffer) => { png(): { toBuffer(): Promise<Buffer> } });
     const p = paletteFor(opts.genreSlug);
+    const look: Look = opts.look === 'rich' ? 'rich' : 'simple';
     const rand = rng(`${opts.title}|${opts.genreSlug ?? ''}`);
     let dust = '';
-    for (let i = 0; i < 170; i += 1) {
+    for (let i = 0; i < (opts.look === 'rich' ? 320 : 170); i += 1) {
       const x = 110 + rand() * (SIZE - 220);
       const y = 110 + rand() * (HEIGHT - 220);
       const r = rand() < 0.08 ? 2.6 : rand() * 1.4 + 0.5;
@@ -164,8 +229,36 @@ export async function designedArt(opts: { title: string; genreSlug?: string | nu
       `<defs><radialGradient id="g" cx="50%" cy="42%" r="62%"><stop offset="0" stop-color="${p.glow}"/><stop offset="0.7" stop-color="${OUTER}"/><stop offset="1" stop-color="${OUTER}"/></radialGradient></defs>` +
       `<rect width="${SIZE}" height="${SIZE}" fill="url(#g)"/>` +
       dust +
+      (look === 'rich' ? richBackdrop(p) : '') +
       emblemSvg(p.emblem, p, rand) +
-      frameSvg(p) +
+      frameSvg(p, SIZE, HEIGHT, look) +
+      '</svg>';
+    return await sharp(Buffer.from(svg)).png().toBuffer();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The same frame, sized to a whole back-cover panel, on a transparent ground. The panel keeps the
+ * front's frame design (scaled to the panel's width) so the two covers read as one object.
+ */
+export async function designedBackFrame(opts: {
+  genreSlug?: string | null;
+  look?: Look;
+  widthPx: number;
+  heightPx: number;
+}): Promise<Buffer | null> {
+  try {
+    const mod = (await import('sharp')) as unknown as { default?: (b: Buffer) => { png(): { toBuffer(): Promise<Buffer> } } };
+    const sharp = mod.default ?? (mod as unknown as (b: Buffer) => { png(): { toBuffer(): Promise<Buffer> } });
+    const p = paletteFor(opts.genreSlug);
+    const look: Look = opts.look === 'rich' ? 'rich' : 'simple';
+    const scale = opts.widthPx / SIZE;
+    const hUnits = opts.heightPx / scale;
+    const svg =
+      `<svg xmlns="http://www.w3.org/2000/svg" width="${opts.widthPx}" height="${opts.heightPx}" viewBox="0 0 ${SIZE} ${hUnits.toFixed(2)}">` +
+      frameSvg(p, SIZE, hUnits, look) +
       '</svg>';
     return await sharp(Buffer.from(svg)).png().toBuffer();
   } catch {

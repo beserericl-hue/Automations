@@ -67,6 +67,7 @@ export interface PackageSettings {
   isbns: Record<string, string>;
   isbns_hardcover?: Record<string, string>;
   cover_style?: 'art' | 'designed';
+  cover_look?: 'simple' | 'rich';
   dedication: string;
   epigraph: string;
   epigraph_attribution: string;
@@ -93,6 +94,8 @@ export interface BuildPackageOptions {
   volumes?: PlannedVolume[];
   /** Build only this volume. Absent builds every one. */
   onlyVolume?: number | null;
+  /** For the designed cover's palette and back-cover frame. */
+  genreSlug?: string | null;
   /** The project's selected cover art. Without it there is no cover of either kind. */
   art?: Buffer | null;
   /** A book's own cover in a series, keyed by volume index as a string; `art` for the rest. */
@@ -438,6 +441,7 @@ export async function buildKdpPackage(opts: BuildPackageOptions): Promise<Packag
         blurb: marketing?.back_cover || marketing?.blurb || undefined,
         authorBio: bio || undefined,
         isbn: isbn || undefined,
+        backFrame: opts.settings.cover_style === 'designed' ? { genreSlug: opts.genreSlug, look: opts.settings.cover_look } : undefined,
         ...wrapTitling(opts.title, volume),
       });
       if (wrap) {
