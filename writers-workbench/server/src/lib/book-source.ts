@@ -6,7 +6,7 @@
  * is two different books.
  */
 
-import { designedArt } from './cover-design.js';
+import { designedArt, resolveDesign, type DesignSpec, type DesignChoice } from './cover-design.js';
 import { htmlToProse } from './html-prose.js';
 import { getSupabaseAdmin } from '../services/supabase-admin.js';
 import { downloadCover, findCover } from './book-cover.js';
@@ -98,16 +98,26 @@ export async function loadBookSource(
     }
   }
 
-  // A designed cover replaces the chosen picture everywhere: ebook, paperback, hardcover, print orders.
-  if (opts.withArt !== false && (settings as { cover_style?: string }).cover_style === 'designed') {
-    art = await designedArt({ title: String(project.title ?? ''), genreSlug: project.genre_slug as string | null, look: (settings as { cover_look?: 'simple' | 'rich' }).cover_look });
-    for (const k of Object.keys(artByVolume)) delete artByVolume[k];
-  }
-
   const volumeCount = Math.max(1, plan?.volumes?.length ?? 1);
   const marketing: Record<string, unknown> = {};
   for (let i = 1; i <= volumeCount; i += 1) {
     marketing[String(i)] = outline[marketingKey(i)] ?? null;
+  }
+
+  // A designed cover replaces the chosen picture everywhere: ebook, paperback, hardcover, print orders.
+  let design: DesignSpec | undefined;
+  if (opts.withArt !== false && (settings as { cover_style?: string }).cover_style === 'designed') {
+    const st = settings as { cover_look?: 'simple' | 'rich'; cover_design?: DesignChoice };
+    const first = (marketing['1'] ?? {}) as { back_cover?: string; blurb?: string };
+    design = resolveDesign({
+      title: String(project.title ?? ''),
+      genreSlug: project.genre_slug as string | null,
+      look: st.cover_look,
+      text: `${first.back_cover ?? ''} ${first.blurb ?? ''}`,
+      choice: st.cover_design,
+    });
+    art = await designedArt(design);
+    for (const k of Object.keys(artByVolume)) delete artByVolume[k];
   }
 
   const stored = (outline._series as { name?: string; books?: Record<string, { title?: string }> } | undefined) ?? {};
@@ -129,6 +139,7 @@ export async function loadBookSource(
     chapters,
     settings,
     genreSlug: (project.genre_slug as string | null) ?? null,
+    design,
     volumes: plan?.volumes,
     art,
     artByVolume,

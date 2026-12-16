@@ -32,7 +32,7 @@ import { dirname, join } from 'path';
 import { fileURLToPath } from 'url';
 import { logger } from './logger.js';
 import { ean13Bars, isbn13Digits } from './barcode.js';
-import { designedBackFrame, type Look } from './cover-design.js';
+import { designedFrame, type DesignSpec } from './cover-design.js';
 
 /** The ebook jacket's exact pixel size. Exported so a caller can validate what it was handed
  *  rather than assume it — the fallback path returns raw art at an unknown size. */
@@ -246,8 +246,8 @@ export function splitTitle(title: string): { lead: string; main: string } {
 }
 
 /** Shrink a line until it fits the cover's safe width. A long title must not run off the edge. */
-function fitSize(font: Glyphable, text: string, start: number, tracking: number): number {
-  const safe = WIDTH * 0.86;
+function fitSize(font: Glyphable, text: string, start: number, tracking: number, frac = 0.86): number {
+  const safe = WIDTH * frac;
   let size = start;
   for (let i = 0; i < 40; i += 1) {
     const w =
@@ -265,6 +265,10 @@ export interface ComposeCoverOptions {
   author?: string;
   /** "Book One of The Ossuary", set small under the title rule on a series book. */
   seriesLine?: string;
+  /** A designed cover: draw its frame around the whole jacket. */
+  design?: DesignSpec;
+  /** Leave room for a frame that is drawn later (the wrap draws the front's frame itself). */
+  reserveFrame?: boolean;
 }
 
 /**
@@ -288,12 +292,16 @@ export async function composeCover(opts: ComposeCoverOptions): Promise<Buffer | 
     if (!font) return null;
 
     const { lead, main } = splitTitle(title);
-    const mainSize = fitSize(font, main, TITLE_SIZE, TITLE_TRACKING);
+    // Inside a frame the type keeps well in from the rules and starts a little lower.
+    const framed = !!(opts.design || opts.reserveFrame);
+    const frac = framed ? 0.66 : 0.86;
+    const drop = framed ? 70 : 0;
+    const mainSize = fitSize(font, main, TITLE_SIZE, TITLE_TRACKING, frac);
     const authorText = (author || '').trim().toUpperCase();
-    const authorSize = authorText ? fitSize(font, authorText, AUTHOR_SIZE, AUTHOR_TRACKING) : 0;
+    const authorSize = authorText ? fitSize(font, authorText, AUTHOR_SIZE, AUTHOR_TRACKING, frac) : 0;
 
-    const leadY = Math.round(300 + TITLE_SMALL * 0.35);
-    const mainY = Math.round((lead ? 500 : 420) + mainSize * 0.35);
+    const leadY = Math.round(300 + drop + TITLE_SMALL * 0.35);
+    const mainY = Math.round((lead ? 500 : 420) + drop + mainSize * 0.35);
     const ruleY = Math.round(mainY + mainSize * 0.62);
 
     // A FRESH font instance per line. opentype.js's variable-font path generation carries state
@@ -317,14 +325,14 @@ export async function composeCover(opts: ComposeCoverOptions): Promise<Buffer | 
       lead ? trackedLine({ current: freshFont() }, parseCache, lead, TITLE_SMALL, TITLE_TRACKING, leadY) : null,
       trackedLine({ current: freshFont() }, parseCache, main, mainSize, TITLE_TRACKING, mainY),
       authorText
-        ? trackedLine({ current: freshFont() }, parseCache, authorText, authorSize, AUTHOR_TRACKING, HEIGHT - 190)
+        ? trackedLine({ current: freshFont() }, parseCache, authorText, authorSize, AUTHOR_TRACKING, HEIGHT - (opts.design || opts.reserveFrame ? 310 : 190))
         : null,
       seriesText
         ? trackedLine(
             { current: freshFont() },
             parseCache,
             seriesText,
-            fitSize(font, seriesText, SERIES_SIZE, AUTHOR_TRACKING),
+            fitSize(font, seriesText, SERIES_SIZE, AUTHOR_TRACKING, frac),
             AUTHOR_TRACKING,
             ruleY + 78,
           )
@@ -373,6 +381,7 @@ export async function composeCover(opts: ComposeCoverOptions): Promise<Buffer | 
 
     const artFull = await sharp(art).resize(WIDTH, WIDTH, { fit: 'fill' }).toBuffer();
 
+    const frameBuf = opts.design ? await designedFrame(opts.design, WIDTH, HEIGHT) : null;
     return await sharp({
       create: { width: WIDTH, height: HEIGHT, channels: 3, background: BG },
     })
@@ -381,6 +390,7 @@ export async function composeCover(opts: ComposeCoverOptions): Promise<Buffer | 
         { input: scrimTop, top: ART_TOP, left: 0 },
         { input: scrimBottom, top: ART_TOP + WIDTH - 140, left: 0 },
         { input: overlay, top: 0, left: 0 },
+        ...(frameBuf ? [{ input: frameBuf, top: 0, left: 0 }] : []),
       ])
       .jpeg({ quality: 86 })
       .toBuffer();
@@ -477,7 +487,9 @@ export interface CoverWrapOptions {
    *  one the corner is left clear, which is what KDP and the printers stamp their own onto. */
   isbn?: string;
   /** Repeat the front's frame around the back cover (the designed covers). */
-  backFrame?: { genreSlug?: string | null; look?: Look };
+  design?: DesignSpec;
+  /** Spine lettering as a percentage of the spine's width (default 55). Shrinks if the line would not fit. */
+  spineSizePct?: number;
 }
 
 export interface CoverWrapResult {
@@ -568,19 +580,20 @@ export async function composeCoverWrap(opts: CoverWrapOptions): Promise<CoverWra
     // The front of the wrap is the SAME jacket as the ebook cover — title, author and all. Placing
     // the raw art here produced a paperback whose front carried no title, while the ebook of the
     // same book did. Falling back to the art is better than no cover, but it is a fallback.
-    const jacket = await composeCover({ art, title, author, seriesLine: opts.seriesLine });
+    const jacket = await composeCover({ art, title, author, seriesLine: opts.seriesLine, reserveFrame: !!opts.design });
     const artBuf = await sharp(jacket ?? art)
       .resize(frontW, px(L.panelHIn), { fit: 'cover' })
       .toBuffer();
 
     // Back-cover text, set as glyph outlines for the same reason the front is: no system fonts.
     // Inside a frame the type and barcode sit well in from it; without one, KDP's safe margin.
-    const inset = opts.backFrame ? 0.95 : SAFE_MARGIN_IN;
+    const inset = opts.design ? 0.95 : SAFE_MARGIN_IN;
     const backX = px(backLeftIn + inset);
-    const backW = opts.backFrame ? px(L.panelWIn) - px(inset) * 2 : px(L.panelWIn) - px(SAFE_MARGIN_IN + BLEED_IN) * 2;
+    const backW = opts.design ? px(L.panelWIn) - px(inset) * 2 : px(L.panelWIn) - px(SAFE_MARGIN_IN + BLEED_IN) * 2;
     const SIZE = 34;
     // The barcode zone is a hard floor for the text block.
-    const barcodeTop = H - px(L.edgeIn + inset + BARCODE_H_IN) - px(0.15);
+    const bcInset = opts.design ? 1.2 : inset; // clears the corner flourish
+    const barcodeTop = H - px(L.edgeIn + bcInset + BARCODE_H_IN) - px(0.15);
     // The author line above the barcode: whole sentences only. A fixed character cut printed
     // "…the Maryland Historical Society brough" on a back cover. A jacket carries the full bio on
     // its back flap, so its back cover leaves the line out.
@@ -602,7 +615,7 @@ export async function composeCoverWrap(opts: CoverWrapOptions): Promise<CoverWra
     // The blurb stops a line above the bio, so the two never overlap however long either is.
     const blurbFloor = bioLines.length ? bioTop - SIZE * 1.42 * 1.5 : barcodeTop;
     const lines = wrapLines(font, opts.blurb || '', backW, SIZE);
-    const maxLines = Math.max(0, Math.floor((blurbFloor - px(L.edgeIn + (opts.backFrame ? 1.65 : 1.2))) / (SIZE * 1.42)));
+    const maxLines = Math.max(0, Math.floor((blurbFloor - px(L.edgeIn + (opts.design ? 1.65 : 1.2))) / (SIZE * 1.42)));
     const shown = lines.slice(0, maxLines);
 
     const paths: string[] = [];
@@ -617,7 +630,7 @@ export async function composeCoverWrap(opts: CoverWrapOptions): Promise<CoverWra
     // and mixing sizes across a single opentype.js instance is what corrupts its variable-font
     // state. The back cover is a different size again, so it starts clean.
     const backFont = newFontInstance() ?? font;
-    let y = px(L.edgeIn + (opts.backFrame ? 1.65 : 1.2));
+    let y = px(L.edgeIn + (opts.design ? 1.65 : 1.2));
     for (const line of shown) {
       if (line) setLine(backFont, line, backX, y, SIZE);
       y += SIZE * 1.42;
@@ -667,9 +680,14 @@ export async function composeCoverWrap(opts: CoverWrapOptions): Promise<CoverWra
       const label =
         `${title}${opts.volumeLabel ? `  ·  ${opts.volumeLabel}` : ''}` +
         `${author ? `  ·  ${author}` : ''}`;
-      const size = Math.min(px(spineIn) * 0.42, 46);
+      const pct = Math.min(90, Math.max(25, Number(opts.spineSizePct) || 55));
       const sf = newFontInstance() ?? font;
-      const w = [...label].reduce((a, c) => a + sf.getAdvanceWidth(c, size), 0);
+      let size = Math.min(px(spineIn) * (pct / 100), px(0.9));
+      // The line runs the length of the spine; shrink until it fits with a clear margin top and bottom.
+      const room = H - px(L.edgeIn + 0.6) * 2;
+      const widthAt = (z: number): number => [...label].reduce((a, c) => a + sf.getAdvanceWidth(c, z), 0);
+      if (widthAt(size) > room) size *= room / widthAt(size);
+      const w = widthAt(size);
       const d = lineToPaths(sf, label, 0, 0, size).join(' ');
       if (d) {
         // Rotated 90deg: spine type runs top-to-bottom on an English-language book.
@@ -685,8 +703,8 @@ export async function composeCoverWrap(opts: CoverWrapOptions): Promise<CoverWra
     if (digits) {
       const bw = px(BARCODE_W_IN);
       const bh = px(BARCODE_H_IN);
-      const bx = px(spineLeftIn) - px(inset) - bw;
-      const by = H - px(L.edgeIn + inset) - bh;
+      const bx = px(spineLeftIn) - px(bcInset) - bw;
+      const by = H - px(L.edgeIn + bcInset) - bh;
       const { svg, barBottom } = ean13Bars(digits, bx, by, bw, bh);
       const label = `ISBN ${digits.slice(0, 3)}-${digits.slice(3, 4)}-${digits.slice(4, 10)}-${digits.slice(10, 12)}-${digits.slice(12)}`;
       const bf = newFontInstance() ?? font;
@@ -694,6 +712,12 @@ export async function composeCoverWrap(opts: CoverWrapOptions): Promise<CoverWra
       const lw = [...label].reduce((a, c) => a + bf.getAdvanceWidth(c, bs), 0);
       const d = lineToPaths(bf, label, bx + (bw - lw) / 2, barBottom + bs * 1.25, bs).join(' ');
       barcodeSvg = svg + (d ? `<path d="${d}" fill="#000000"/>` : '');
+    } else if (opts.design) {
+      // No ISBN yet: show the white box the printer stamps its own barcode into, so the corner is
+      // visibly reserved (nothing of ours sits there) rather than looking like it was forgotten.
+      const bw = px(BARCODE_W_IN);
+      const bh = px(BARCODE_H_IN);
+      barcodeSvg = `<rect x="${px(spineLeftIn) - px(bcInset) - bw}" y="${H - px(L.edgeIn + bcInset) - bh}" width="${bw}" height="${bh}" fill="#ffffff"/>`;
     }
 
     const overlay = Buffer.from(
@@ -705,15 +729,14 @@ export async function composeCoverWrap(opts: CoverWrapOptions): Promise<CoverWra
         '</svg>',
     );
 
-    const backFrameBuf = opts.backFrame
-      ? await designedBackFrame({ ...opts.backFrame, widthPx: px(L.panelWIn), heightPx: px(L.panelHIn) })
-      : null;
+    const frameBuf = opts.design ? await designedFrame(opts.design, px(L.panelWIn), px(L.panelHIn)) : null;
     const png = await sharp({
       create: { width: W, height: H, channels: 3, background: BG },
     })
       .composite([
-        ...(backFrameBuf ? [{ input: backFrameBuf, top: px(L.edgeIn), left: px(backLeftIn) }] : []),
+        ...(frameBuf ? [{ input: frameBuf, top: px(L.edgeIn), left: px(backLeftIn) }] : []),
         { input: artBuf, top: px(L.edgeIn), left: frontLeft },
+        ...(frameBuf ? [{ input: frameBuf, top: px(L.edgeIn), left: frontLeft }] : []),
         { input: overlay, top: 0, left: 0 },
       ])
       .png()

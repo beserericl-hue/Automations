@@ -107,6 +107,8 @@ const PUBLISHING_DEFAULTS = {
   cover_style: 'art' as 'art' | 'designed',
   /** How elaborate the designed cover is. */
   cover_look: 'simple' as 'simple' | 'rich',
+  /** The author's art direction for the designed cover. Empty means: choose from the book. */
+  cover_design: {} as Record<string, unknown>,
   dedication: '',
   epigraph: '',
   epigraph_attribution: '',
@@ -185,6 +187,14 @@ const SettingsSchema = z.object({
   isbns_hardcover: z.record(z.string(), z.string().max(40)).optional(),
   cover_style: z.enum(['art', 'designed']).optional(),
   cover_look: z.enum(['simple', 'rich']).optional(),
+  cover_design: z.object({
+    emblem: z.string().max(20).optional(),
+    palette: z.string().max(20).optional(),
+    accent: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional().or(z.literal('')),
+    variant: z.number().int().min(0).max(999).optional(),
+    direction: z.string().max(300).optional(),
+    spine_pct: z.number().min(25).max(90).optional(),
+  }).optional(),
   dedication: z.string().max(2000).optional(),
   epigraph: z.string().max(2000).optional(),
   epigraph_attribution: z.string().max(300).optional(),
@@ -1294,6 +1304,12 @@ const CoverDesignSchema = z.object({
   volume: z.number().int().min(1).max(12).optional().default(1),
   /** Absent uses the saved look. */
   look: z.enum(['simple', 'rich']).optional(),
+  emblem: z.string().max(20).optional(),
+  palette: z.string().max(20).optional(),
+  accent: z.string().max(7).optional(),
+  variant: z.number().int().min(0).max(999).optional(),
+  direction: z.string().max(300).optional(),
+  spine_pct: z.number().min(25).max(90).optional(),
 });
 
 /**
@@ -1309,13 +1325,13 @@ publishingRouter.post('/project/:projectId/cover-design', validateBody(CoverDesi
   try {
     const project = await loadProject(req, res);
     if (!project) return;
-    const { format, volume, look } = req.body as z.infer<typeof CoverDesignSchema>;
+    const { format, volume, look, ...choice } = req.body as z.infer<typeof CoverDesignSchema>;
     const source = await loadBookSource(project.id, req.userId!, { withArt: false });
     if (!source) {
       res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Project not found.' } });
       return;
     }
-    const built = await buildDesignedCovers(source, project.genre_slug, format, volume, look ?? source.settings.cover_look ?? 'simple');
+    const built = await buildDesignedCovers(source, project.genre_slug, format, volume, look ?? source.settings.cover_look ?? 'simple', choice);
     const supabase = getSupabaseAdmin();
     const dir = `designed/${project.id}`;
     const stamp = Date.now();
@@ -1342,6 +1358,7 @@ publishingRouter.post('/project/:projectId/cover-design', validateBody(CoverDesi
         page_count: built.pageCount ?? null,
         isbn: built.isbn,
         notes: built.notes,
+        design: built.design,
       },
     });
   } catch (err) {
