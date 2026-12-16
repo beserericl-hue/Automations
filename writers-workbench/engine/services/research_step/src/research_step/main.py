@@ -195,7 +195,7 @@ async def _op_fact(payload: dict) -> dict:
         )
     except ProviderNotRegistered:
         return {"skipped": "Research is not configured on this server (no Perplexity adapter)."}
-    except Exception as exc:  # noqa: BLE001 - a provider failure becomes a plain sentence for the author
+    except Exception as exc:
         text = str(exc)
         if "401" in text or "403" in text:
             return {
