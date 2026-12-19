@@ -451,6 +451,99 @@ describe('S12-13 annotations endpoints', () => {
     }
   });
 
+  describe('a suggestion that is an instruction, on a passage that appears twice', () => {
+    const DUP = 'The smoke went up white, then gray, and the bark popped.';
+    const chapter = (replacement: string) => ({
+      id: 'ch-1',
+      project_id: 'proj-1',
+      chapter_number: 59,
+      title: 'Ch 59',
+      content_text: `Opening.\n\n${DUP}\n\nThumb-mark passage.\n\n${DUP}\n\nClosing.`,
+      metadata: { craft_findings: { findings: [{ dimension: 'no_boring_paragraphs', quote: DUP, problem: 'duplicate', replacement }] } },
+    });
+    async function applyIt(replacementText?: string) {
+      const { contentActionsRouter } = await import('../routes/content-actions.js');
+      const app = makeApp((a) => a.use('/api/content', contentActionsRouter));
+      const s = startServer(app);
+      try {
+        const list = await fetch(`http://localhost:${s.port}/api/content/ch-1/annotations`, { headers: { Authorization: 'Bearer +user' } });
+        const body = (await list.json()) as { annotations: Array<{ id: string; source: string; suggestion?: { action: string } }> };
+        const ann = body.annotations.find((a) => a.source === 'craft_qa');
+        if (!ann) return { listed: null, status: 0 };
+        const res = await fetch(`http://localhost:${s.port}/api/content/ch-1/annotations/apply`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: 'Bearer +user' },
+          body: JSON.stringify({ annotationId: ann.id, source: 'craft_qa', replacementText }),
+        });
+        return { listed: ann, status: res.status, body: (await res.json()) as { error?: { code: string } } };
+      } finally {
+        await s.close();
+      }
+    }
+
+    it('carries out "[Delete the first instance…]" — one copy goes, the other stays, nothing is pasted in', async () => {
+      const stub = installAnnotationsStub();
+      mocks.chapterRow = chapter('[Delete the first instance of this paragraph. The second instance is the correct placement and should be retained unchanged.]');
+      const r = await applyIt();
+      expect(r.status).toBe(200);
+      const text = stub.getUpdatedRow()?.content_text as string;
+      expect(text).not.toContain('[Delete');
+      expect(text.split(DUP).length - 1).toBe(1);
+      // the surviving copy is the SECOND one (after the thumb-mark passage)
+      expect(text.indexOf('Thumb-mark passage.')).toBeLessThan(text.indexOf(DUP));
+      expect(text).not.toMatch(/\n{3,}/);
+      expect(stub.getInsertedVersion()?.content_text).toContain(`${DUP}\n\nThumb-mark`);
+    });
+
+    it('refuses an instruction it cannot carry out, and changes nothing', async () => {
+      const stub = installAnnotationsStub();
+      mocks.chapterRow = chapter('[Rewrite this paragraph so it is less repetitive.]');
+      const r = await applyIt();
+      // no one-click fix is even offered
+      expect(r.listed?.suggestion?.action).toBe('note');
+      expect([404, 422]).toContain(r.status);
+      expect(stub.getUpdatedRow()).toBeNull();
+      expect(stub.getInsertedVersion()).toBeNull();
+    });
+
+    it('refuses a typed-in instruction too (Apply my version)', async () => {
+      const stub = installAnnotationsStub();
+      mocks.chapterRow = chapter('Smoke rose, pale and then dark.');
+      const r = await applyIt('[Rewrite this paragraph]');
+      expect(r.status).toBe(422);
+      expect(r.body?.error?.code).toBe('NOT_TEXT');
+      expect(stub.getUpdatedRow()).toBeNull();
+    });
+
+    it('an ordinary rewrite changes only the pinned copy, not both', async () => {
+      const stub = installAnnotationsStub();
+      mocks.chapterRow = chapter('Smoke rose, pale and then dark.');
+      const r = await applyIt();
+      expect(r.status).toBe(200);
+      const text = stub.getUpdatedRow()?.content_text as string;
+      expect(text.split('Smoke rose, pale and then dark.').length - 1).toBe(1);
+      expect(text.split(DUP).length - 1).toBe(1);
+    });
+
+    it('a deletion that does not say which copy is refused when there are two', async () => {
+      const stub = installAnnotationsStub();
+      mocks.chapterRow = chapter('[Delete this paragraph.]');
+      const r = await applyIt();
+      expect(r.status).toBe(422);
+      expect(r.body?.error?.code).toBe('AMBIGUOUS_DELETE');
+      expect(stub.getUpdatedRow()).toBeNull();
+    });
+  });
+
+  it('parseEditInstruction tells directions from prose', async () => {
+    const { parseEditInstruction } = await import('../routes/content-actions.js');
+    expect(parseEditInstruction('[Delete the first instance of this paragraph.]')).toEqual({ kind: 'delete', which: 'first' });
+    expect(parseEditInstruction('Remove the second copy of this passage')).toEqual({ kind: 'delete', which: 'second' });
+    expect(parseEditInstruction('[Merge this paragraph into the next]')).toEqual({ kind: 'other' });
+    expect(parseEditInstruction('She would remove the lid when the clay was ready, and the fire held.')).toBeNull();
+    expect(parseEditInstruction('')).toBeNull();
+  });
+
   it('POST /content/:id/annotations/dismiss adds annotationId to metadata.dismissed_annotations', async () => {
     const stub = installAnnotationsStub();
     mocks.chapterRow = { id: 'ch-1', metadata: {} };
