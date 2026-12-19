@@ -211,6 +211,41 @@ export function locateSpan(text: string, quote: string): { from: number; to: num
   return m ? { from: m.index, to: m.index + m[0].length } : null;
 }
 
+/**
+ * A "replacement" that is really a direction to the editor ("[Delete the first instance of this
+ * paragraph…]") rather than text for the page. The engine's rewrite step sometimes answers a finding
+ * about a duplicated passage this way. Pasted into the chapter it destroys the passage, so it is
+ * recognised here: a deletion is carried out, anything else is refused.
+ */
+export type EditInstruction = { kind: 'delete'; which: 'first' | 'second' | 'last' | null } | { kind: 'other' };
+export function parseEditInstruction(text: string): EditInstruction | null {
+  const t = text.trim();
+  if (!t) return null;
+  const bracketed = /^\[[\s\S]{3,600}\]$/.test(t);
+  const directive =
+    t.length < 500 &&
+    /^(delete|remove|cut|drop|merge|move|keep|retain|replace|rewrite|change)\b/i.test(t) &&
+    /\b(this|the)\s+(paragraph|passage|sentence|instance|occurrence|section|text|copy)\b/i.test(t);
+  if (!bracketed && !directive) return null;
+  if (!/\b(delete|remove|cut|drop)\b/i.test(t)) return { kind: 'other' };
+  const which = /\bfirst\s+(instance|occurrence|copy|one|version)\b/i.test(t)
+    ? 'first'
+    : /\bsecond\s+(instance|occurrence|copy|one|version)\b/i.test(t)
+      ? 'second'
+      : /\b(last|final)\s+(instance|occurrence|copy|one|version)\b/i.test(t)
+        ? 'last'
+        : null;
+  return { kind: 'delete', which };
+}
+
+/** Every place `needle` starts in `text`, in order. */
+export function occurrences(text: string, needle: string): number[] {
+  const at: number[] = [];
+  if (!needle) return at;
+  for (let i = text.indexOf(needle); i >= 0; i = text.indexOf(needle, i + needle.length)) at.push(i);
+  return at;
+}
+
 /** A replacement written as plain text, in the form the stored chapter uses at the passage it replaces. */
 export function replacementForSpan(replacement: string, spanText: string): string {
   if (!/<[^>]+>/.test(spanText) && !/<\/?p\b/i.test(spanText)) return replacement;
@@ -293,7 +328,7 @@ export function buildCraftAnnotations(
       evidence_context: fix || null,
       chapter_number: chapterNumber,
       suggestion:
-        anchored && replacement
+        anchored && replacement && parseEditInstruction(replacement)?.kind !== 'other'
           ? {
               action: 'replace',
               target_text: anchored,
@@ -606,8 +641,9 @@ contentActionsRouter.post(
       const text = chapter.content_text || '';
       // A chapter the editor has saved is HTML: a quote taken from the plain text is then found by its
       // words, through the tags between them, and the replacement is written the way the chapter is.
-      const span = text.includes(target.target_text) ? null : locateSpan(text, target.target_text);
-      if (!span && !text.includes(target.target_text)) {
+      const exactAt = occurrences(text, target.target_text);
+      const loose = exactAt.length ? null : locateSpan(text, target.target_text);
+      if (!exactAt.length && !loose) {
         res.status(422).json({
           success: false,
           error: {
@@ -616,6 +652,42 @@ contentActionsRouter.post(
           },
         });
         return;
+      }
+
+      // A direction rather than text ("Delete the first instance of this paragraph") is carried out, or
+      // refused. It is never written into the chapter.
+      const instruction = parseEditInstruction(target.replacement_text);
+      let pick = 0; // which copy of the passage is touched
+      let replacementText2 = target.replacement_text;
+      if (instruction) {
+        if (instruction.kind !== 'delete') {
+          res.status(422).json({
+            success: false,
+            error: {
+              code: 'NOT_TEXT',
+              message:
+                'This suggestion is an instruction, not replacement text, so nothing was changed. Use "Suggest another" for a rewrite, or edit the passage by hand.',
+            },
+          });
+          return;
+        }
+        const copies = exactAt.length || 1;
+        const want = instruction.which === 'first' ? 0 : instruction.which === 'second' ? 1 : instruction.which === 'last' ? copies - 1 : copies === 1 ? 0 : -1;
+        if (want < 0 || want >= copies) {
+          res.status(422).json({
+            success: false,
+            error: {
+              code: 'AMBIGUOUS_DELETE',
+              message:
+                copies > 1
+                  ? `This passage appears ${copies} times and the suggestion does not say which to delete, so nothing was changed. Delete the copy you do not want by hand.`
+                  : 'The copy this suggestion names is not in the chapter, so nothing was changed.',
+            },
+          });
+          return;
+        }
+        pick = want;
+        replacementText2 = '';
       }
       // Snapshot prior text into content_versions_v2 before mutating.
       // version_number is computed as the next integer for this chapter.
@@ -636,11 +708,22 @@ contentActionsRouter.post(
         change_note: `annotation_apply:${source}:${annotationId.slice(0, 60)}`,
       });
 
-      // Replace ALL exact-match occurrences of the target so an "Elena Rodriguez"
-      // case-file table that drifts twice in the same chapter is fully fixed.
-      const newText = span
-        ? text.slice(0, span.from) + replacementForSpan(target.replacement_text, text.slice(span.from, span.to)) + text.slice(span.to)
-        : text.split(target.target_text).join(target.replacement_text);
+      // A name that drifts in several places is fixed everywhere (character drift). Every other finding
+      // is pinned to one passage: only that copy changes, so a passage that appears twice never has both
+      // copies rewritten by a fix meant for one.
+      const everywhere = source === 'drift_scan' && !instruction;
+      let replacements = 1;
+      let newText: string;
+      if (loose) {
+        newText = text.slice(0, loose.from) + replacementForSpan(replacementText2, text.slice(loose.from, loose.to)) + text.slice(loose.to);
+      } else if (everywhere) {
+        replacements = exactAt.length;
+        newText = text.split(target.target_text).join(replacementText2);
+      } else {
+        const from = exactAt[pick];
+        newText = text.slice(0, from) + replacementText2 + text.slice(from + target.target_text.length);
+      }
+      if (instruction) newText = newText.replace(/<p>\s*<\/p>/g, '').replace(/\n{3,}/g, '\n\n');
 
       // Mark the annotation dismissed so the UI doesn't re-surface it after apply.
       dismissed.add(annotationId);
@@ -653,7 +736,7 @@ contentActionsRouter.post(
         .eq('user_id', userId);
 
       logger.info(
-        { userId, contentId: id, annotationId, source, replacements: span ? 1 : text.split(target.target_text).length - 1 },
+        { userId, contentId: id, annotationId, source, replacements, deleted: Boolean(instruction) },
         'content-actions: annotation applied',
       );
 
@@ -662,9 +745,9 @@ contentActionsRouter.post(
         applied: {
           annotationId,
           source,
-          replacements: span ? 1 : text.split(target.target_text).length - 1,
+          replacements,
           target_text: target.target_text,
-          replacement_text: target.replacement_text,
+          replacement_text: replacementText2,
         },
       });
     } catch (err) {
@@ -747,6 +830,10 @@ contentActionsRouter.post(
         chapter_number: chapter.chapter_number ?? undefined,
         user_id: userId,
       });
+      if (result.ok && result.text && parseEditInstruction(result.text)) {
+        res.status(422).json({ success: false, error: { code: 'NO_SUGGESTION', message: 'The engine answered with an instruction instead of a rewrite. Try Suggest another.' } });
+        return;
+      }
       if (!result.ok || !result.text) {
         res.status(422).json({ success: false, error: { code: 'NO_SUGGESTION', message: result.reason || 'The engine could not write a safe replacement.' } });
         return;
