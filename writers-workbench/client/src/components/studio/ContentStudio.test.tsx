@@ -93,6 +93,15 @@ describe('ContentStudio', () => {
     const call = vi.mocked(apiFetch).mock.calls.find((c) => c[0] === '/api/studio/ai-dev-roundup/generate')!;
     expect(JSON.parse(String((call[1] as RequestInit).body))).toEqual({ topic_ids: ['t1', 't3'], week_of: '2026-11-02' });
     expect(await screen.findByTestId('studio-activity')).toHaveTextContent('Drafting 2 topics');
+    // While the job runs the button says so (not just dims); the selection is cleared, so it then asks for a new one.
+    expect(screen.getByTestId('slate-generate')).toHaveTextContent(/Drafting/);
+    expect(screen.getByTestId('slate-generate')).toBeDisabled();
+  });
+
+  it('Slate: with nothing ticked and nothing running, the button says what to do, not just "Generate drafts"', async () => {
+    render('/newsletter/studio/ai-dev-roundup');
+    await screen.findByTestId('slate-topic-1');
+    expect(screen.getByTestId('slate-generate')).toHaveTextContent(/Select topics to draft|All topics drafted/);
   });
 
   it('Slate: "Select all" ticks every topic on the slate, and Clear unticks them', async () => {

@@ -63,6 +63,15 @@ export default function StudioSlate({ ctx }: { ctx: StudioContext }) {
   };
   const chosen = topics.filter((t) => picked.includes(t.rank));
   const undrafted = topics.filter((t) => !t.post || t.post.state === 'cancelled').map((t) => t.rank);
+  // A drafting job is running (started here or by the Assistant): the button says so, rather than just dimming.
+  const drafting = generate.isPending || addOwn.isPending || ctx.jobs.some((j) => /^Drafting/.test(j.label));
+  const generateLabel = drafting
+    ? 'Drafting… (this can take a few minutes)'
+    : chosen.length
+      ? `Generate ${chosen.length} draft${chosen.length === 1 ? '' : 's'}`
+      : topics.length && !undrafted.length
+        ? '✓ All topics drafted'
+        : 'Select topics to draft';
 
   return (
     <section className="space-y-3" data-testid="studio-slate">
@@ -90,10 +99,10 @@ export default function StudioSlate({ ctx }: { ctx: StudioContext }) {
         <button type="button" onClick={() => setPicked(undrafted)} disabled={!undrafted.length}
           className="rounded border border-gray-300 px-3 py-1.5 dark:border-gray-600 disabled:opacity-50">Select all not drafted</button>
         <button type="button" onClick={() => setPicked([])} disabled={!picked.length} className="rounded px-2 py-1.5 text-gray-500 disabled:opacity-50">Clear</button>
-        <button type="button" data-testid="slate-generate" disabled={!chosen.length || generate.isPending}
+        <button type="button" data-testid="slate-generate" disabled={!chosen.length || drafting} aria-busy={drafting}
           onClick={() => generate.mutate(chosen.map((t) => t.id))}
           className="rounded bg-brand-600 px-3 py-1.5 font-medium text-white hover:bg-brand-700 disabled:opacity-50">
-          Generate {chosen.length || ''} draft{chosen.length === 1 ? '' : 's'}
+          {generateLabel}
         </button>
       </div>
       <p className="text-xs text-gray-500 dark:text-gray-400" data-testid="slate-hint">
