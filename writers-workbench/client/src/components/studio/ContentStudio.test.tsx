@@ -116,6 +116,33 @@ describe('ContentStudio', () => {
     expect(boxes.some((b) => b.checked)).toBe(false);
   });
 
+  it('Review: "Generate image" and "Generate sketch note" act on every ticked draft', async () => {
+    const base = vi.mocked(apiFetch).getMockImplementation()!;
+    vi.mocked(apiFetch).mockImplementation(async (path: string, init?: RequestInit) => {
+      if (path === '/api/studio/ai-dev-roundup/posts/images/link-preview') return { data: { set: [7], message: 'Set the link\'s own preview image on 1 post (#7).' } };
+      if (path === '/api/studio/ai-dev-roundup/posts/images/sketchnotes') return { jobs: [{ jobId: 'j-a', numbers: [7] }], count: 1 };
+      return base(path, init);
+    });
+    render('/newsletter/studio/ai-dev-roundup');
+    fireEvent.click(await screen.findByTestId('studio-tab-review'));
+    await screen.findByTestId('draft-7');
+    // nothing ticked: both are off
+    expect(screen.getByTestId('bulk-image')).toBeDisabled();
+    expect(screen.getByTestId('bulk-sketchnote')).toBeDisabled();
+    fireEvent.click(screen.getByTestId('review-select-all'));
+    expect(screen.getByTestId('bulk-image')).toHaveTextContent('Generate image for 1 selected');
+    expect(screen.getByTestId('bulk-sketchnote')).toHaveTextContent('Generate sketch note for 1 selected');
+    fireEvent.click(screen.getByTestId('bulk-image'));
+    await waitFor(() => expect(apiFetch).toHaveBeenCalledWith('/api/studio/ai-dev-roundup/posts/images/link-preview', expect.objectContaining({ method: 'POST', body: JSON.stringify({ ids: ['p1'] }) })));
+    expect(await screen.findByTestId('studio-activity')).toHaveTextContent('preview image on 1 post');
+    fireEvent.click(screen.getByTestId('bulk-sketchnote'));
+    await waitFor(() => expect(apiFetch).toHaveBeenCalledWith('/api/studio/ai-dev-roundup/posts/images/sketchnotes', expect.objectContaining({ body: JSON.stringify({ ids: ['p1'] }) })));
+    expect(await screen.findByTestId('studio-activity')).toHaveTextContent('Making sketchnotes for #7');
+    // while the job runs the button says so
+    await waitFor(() => expect(screen.getByTestId('bulk-sketchnote')).toHaveTextContent('Making sketchnotes…'));
+    expect(screen.getByTestId('bulk-sketchnote')).toBeDisabled();
+  });
+
   it('reviews a draft with its LinkedIn count and approves it', async () => {
     render('/newsletter/studio/ai-dev-roundup');
     fireEvent.click(await screen.findByTestId('studio-tab-review'));

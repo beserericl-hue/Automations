@@ -14,6 +14,8 @@
  *   POST   /api/studio/:ed/posts/:id/revise           revise with an instruction             (engine job, charged)
  *   POST   /api/studio/:ed/posts/:id/regenerate       redraft from its topic                 (engine job, charged)
  *   POST   /api/studio/:ed/posts/:id/image           make its sketchnote now, to see before approving (engine job, charged)
+ *   POST   /api/studio/:ed/posts/images/sketchnotes  make the sketchnote for every ticked draft (engine jobs, charged)
+ *   POST   /api/studio/:ed/posts/images/link-preview set each ticked draft's image to its link's own preview picture (free)
  *   POST   /api/studio/:ed/posts/:id/undo             back to the version before the last revise
  *   POST   /api/studio/:ed/posts/:id/email            email the draft to the caller
  *   POST   /api/studio/:ed/posts/actions              approve / unapprove / discard / cancel / requeue / unschedule / image_on / image_off
@@ -43,6 +45,7 @@ import { deductCredits } from '../services/credits.js';
 import { findOwnedEdition, findStudioEdition, studioEditions, type StudioEdition } from '../lib/studio.js';
 import { countSelection } from './social-calendar.js';
 import { logger } from '../lib/logger.js';
+import { linkPreviewImage } from '../lib/link-preview.js';
 
 export const contentStudioRouter = Router();
 contentStudioRouter.use(requireAuth);
@@ -434,6 +437,89 @@ contentStudioRouter.post('/:ed/posts/:id/image', async (req: Request, res: Respo
   if (!ed) return;
   if (!UUID.safeParse(req.params.id).success) return bad(res, 404, 'NOT_FOUND', 'Post not found');
   await studioJob(req, res, ed, { op: 'revise', mode: 'image', post_ids: [String(req.params.id)] }, 1, 'image');
+});
+
+// ---------------------------------------------------------------------------- bulk pictures
+
+const BulkImagesSchema = z.object({ ids: z.array(UUID).min(1).max(100) });
+const SKETCHNOTES_PER_JOB = 5;
+
+/** Posts of this edition the caller may still change a picture on. */
+async function editablePosts(req: Request, ed: StudioEdition, ids: string[]) {
+  const { data, error } = await getSupabaseAdmin().from('social_schedule_v2')
+    .select('id, display_number, source_url, image_url, state')
+    .eq('user_id', req.userId!).eq('edition_id', ed.edition_id).in('id', ids).in('state', ['draft', 'approved']);
+  if (error) throw new Error(error.message);
+  return ((data ?? []) as unknown as Array<{ id: string; display_number: number; source_url: string | null; image_url: string | null; state: string }>)
+    .sort((a, b) => a.display_number - b.display_number);
+}
+
+contentStudioRouter.post('/:ed/posts/images/sketchnotes', validateBody(BulkImagesSchema), async (req: Request, res: Response) => {
+  const ed = await edition(req, res);
+  if (!ed) return;
+  let posts: Awaited<ReturnType<typeof editablePosts>>;
+  try { posts = await editablePosts(req, ed, (req.body as z.infer<typeof BulkImagesSchema>).ids); } catch (e) { return bad(res, 500, 'DB_ERROR', e instanceof Error ? e.message : 'Database error'); }
+  if (!posts.length) return bad(res, 422, 'NOTHING_TO_DO', 'None of the ticked posts can have a sketchnote made (only drafts and approved posts can).');
+  const each = await getCreditCost('social_repurpose');
+  const total = each * posts.length;
+  if (chargeable(req) && total > 0 && (req.creditsRemaining ?? 0) < total) {
+    return bad(res, 402, 'INSUFFICIENT_CREDITS', `${posts.length} sketchnotes need ${total} credits.`);
+  }
+  const jobs: Array<{ jobId: string; numbers: number[] }> = [];
+  try {
+    for (let i = 0; i < posts.length; i += SKETCHNOTES_PER_JOB) {
+      const chunk = posts.slice(i, i + SKETCHNOTES_PER_JOB);
+      const job = await callEngineWriteTool('studio', {
+        op: 'revise', mode: 'image', post_ids: chunk.map((p) => p.id), user_id: req.userId!, edition_id: ed.edition_id, async: true,
+      });
+      if (chargeable(req) && each > 0) await deductCredits(req.userId!, each * chunk.length, `studio.image:${ed.edition_id}`);
+      jobs.push({ jobId: String(job.job_id), numbers: chunk.map((p) => p.display_number) });
+    }
+  } catch (err) {
+    if (!jobs.length) return bad(res, 502, 'ENGINE_UNREACHABLE', err instanceof Error ? err.message : 'Engine error');
+  }
+  res.status(202).json({ success: true, jobs, count: posts.length, creditsCharged: chargeable(req) ? each * jobs.reduce((n, j) => n + j.numbers.length, 0) : 0 });
+});
+
+contentStudioRouter.post('/:ed/posts/images/link-preview', validateBody(BulkImagesSchema), async (req: Request, res: Response) => {
+  const ed = await edition(req, res);
+  if (!ed) return;
+  let posts: Awaited<ReturnType<typeof editablePosts>>;
+  try { posts = await editablePosts(req, ed, (req.body as z.infer<typeof BulkImagesSchema>).ids); } catch (e) { return bad(res, 500, 'DB_ERROR', e instanceof Error ? e.message : 'Database error'); }
+  if (!posts.length) return bad(res, 422, 'NOTHING_TO_DO', 'None of the ticked posts can take an image (only drafts and approved posts can).');
+  const edId = ed.edition_id;
+  const set: number[] = [];
+  const hadImage: number[] = [];
+  const noLink: number[] = [];
+  const noPicture: number[] = [];
+  const failed: number[] = [];
+  let next = 0;
+  async function worker() {
+    while (next < posts.length) {
+      const post = posts[next++];
+      if (post.image_url) { hadImage.push(post.display_number); continue; }
+      if (!post.source_url) { noLink.push(post.display_number); continue; }
+      const image = await linkPreviewImage(post.source_url);
+      if (!image) { noPicture.push(post.display_number); continue; }
+      try {
+        await callEngineWriteTool('studio', {
+          op: 'update', action: 'edit', post_ids: [post.id], changes: { image_url: image, include_image: true },
+          user_id: req.userId!, edition_id: edId, async: false,
+        });
+        set.push(post.display_number);
+      } catch { failed.push(post.display_number); }
+    }
+  }
+  await Promise.all([worker(), worker(), worker(), worker()]);
+  const list = (n: number[]) => n.sort((a, b) => a - b).map((x) => `#${x}`).join(', ');
+  const parts = [
+    set.length ? `Set the link's own preview image on ${set.length} post${set.length === 1 ? '' : 's'} (${list(set)}).` : 'No images were set.',
+    hadImage.length ? `${hadImage.length} already had an image and were left alone (${list(hadImage)}).` : '',
+    noLink.length ? `No link to read a picture from: ${list(noLink)}.` : '',
+    noPicture.length ? `The link has no preview picture: ${list(noPicture)}. Use Make image for a sketchnote.` : '',
+    failed.length ? `Could not save: ${list(failed)}.` : '',
+  ].filter(Boolean);
+  res.json({ success: true, data: { set: set.sort((a, b) => a - b), had_image: hadImage, no_link: noLink, no_picture: noPicture, failed, message: parts.join(' ') } });
 });
 
 contentStudioRouter.post('/:ed/posts/:id/undo', async (req: Request, res: Response) => {

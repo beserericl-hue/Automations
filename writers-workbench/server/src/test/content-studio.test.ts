@@ -24,6 +24,9 @@ vi.mock('../lib/engine-hub.js', () => ({
   engineErrorMessage: (e: unknown) => (typeof e === 'string' ? e : (e as { message?: string })?.message ?? ''),
 }));
 vi.mock('../services/credit-costs.js', () => ({ getCreditCost: async () => 3 }));
+vi.mock('../lib/link-preview.js', () => ({
+  linkPreviewImage: async (u: string) => (u.includes('nopic') ? null : `https://img.example/${encodeURIComponent(u.replace(/^https:\/\//, ''))}.jpg`),
+}));
 vi.mock('../services/credits.js', () => ({ deductCredits: (...a: unknown[]) => deduct(...a) }));
 
 type Row = Record<string, unknown>;
@@ -362,5 +365,61 @@ describe('radar posts in any newsletter (Eric, 2026-11-05)', () => {
     expect((await call('GET', '/theirs/issue')).status).toBe(404);
     // Everything else still needs a radar-fed edition.
     expect((await call('POST', '/plain/generate', { numbers: '1' })).status).toBe(404);
+  });
+});
+
+describe('content studio: pictures for every ticked draft', () => {
+  const id = (n: number) => `33333333-3333-4333-8333-${String(n).padStart(12, '0')}`;
+  beforeEach(() => {
+    db.social_schedule_v2 = [
+      ...[1, 2, 3, 4, 5, 6, 7].map((n) => ({ id: id(n), user_id: 'owner', edition_id: 'ai-dev-roundup', display_number: 100 + n, state: 'draft', source_url: `https://site${n}.example/a`, image_url: n === 2 ? 'https://x/own.png' : null })),
+      { id: id(8), user_id: 'owner', edition_id: 'ai-dev-roundup', display_number: 108, state: 'draft', source_url: 'https://nopic.example/a', image_url: null },
+      { id: id(9), user_id: 'owner', edition_id: 'ai-dev-roundup', display_number: 109, state: 'draft', source_url: null, image_url: null },
+      { id: id(10), user_id: 'owner', edition_id: 'ai-dev-roundup', display_number: 110, state: 'posted', source_url: 'https://site.example', image_url: null },
+      { id: id(11), user_id: 'other', edition_id: 'theirs', display_number: 1, state: 'draft', source_url: 'https://s.example', image_url: null },
+    ];
+  });
+
+  it('sketch notes: one charged engine job per 5 posts, only for the caller\'s editable posts', async () => {
+    const ids = [1, 2, 3, 4, 5, 6, 7, 10, 11].map(id);
+    const r = await call('POST', '/ai-dev-roundup/posts/images/sketchnotes', { ids });
+    expect(r.status).toBe(202);
+    expect(r.json.count).toBe(7); // the posted one and another user's are left out
+    expect(engine).toHaveBeenCalledTimes(2);
+    expect(engine.mock.calls[0][1]).toMatchObject({ op: 'revise', mode: 'image', async: true });
+    expect((engine.mock.calls[0][1] as { post_ids: string[] }).post_ids).toHaveLength(5);
+    expect((engine.mock.calls[1][1] as { post_ids: string[] }).post_ids).toHaveLength(2);
+    expect(deduct).toHaveBeenCalledTimes(2);
+    expect(deduct.mock.calls.reduce((n, c) => n + (c[1] as number), 0)).toBe(21); // 7 x 3
+    expect((r.json.jobs as unknown[]).length).toBe(2);
+  });
+
+  it('sketch notes: refuses when the credits do not cover all of them, and starts nothing', async () => {
+    db.social_schedule_v2 = Array.from({ length: 20 }, (_, i) => ({ id: id(i + 20), user_id: 'owner', edition_id: 'ai-dev-roundup', display_number: 200 + i, state: 'draft' }));
+    const r = await call('POST', '/ai-dev-roundup/posts/images/sketchnotes', { ids: db.social_schedule_v2.map((p) => p.id) });
+    expect(r.status).toBe(402);
+    expect(engine).not.toHaveBeenCalled();
+  });
+
+  it('image: sets each post\'s link preview, leaves posts that already have one, and says what it could not do', async () => {
+    const r = await call('POST', '/ai-dev-roundup/posts/images/link-preview', { ids: [1, 2, 3, 8, 9, 10, 11].map(id) });
+    expect(r.status).toBe(200);
+    const d = r.json.data as { set: number[]; had_image: number[]; no_picture: number[]; no_link: number[]; message: string };
+    expect(d.set).toEqual([101, 103]);
+    expect(d.had_image).toEqual([102]);
+    expect(d.no_picture).toEqual([108]);
+    expect(d.no_link).toEqual([109]);
+    const edits = engine.mock.calls.map((c) => c[1] as { op: string; action: string; post_ids: string[]; changes: { image_url: string; include_image: boolean } });
+    expect(edits).toHaveLength(2);
+    expect(edits.every((e) => e.op === 'update' && e.action === 'edit' && e.changes.include_image === true && e.changes.image_url.startsWith('https://'))).toBe(true);
+    expect(deduct).not.toHaveBeenCalled(); // free
+    expect(d.message).toMatch(/#101, #103/);
+  });
+
+  it('both refuse another user\'s edition and an empty tick list', async () => {
+    expect((await call('POST', '/ai-dev-roundup/posts/images/link-preview', { ids: [] })).status).toBe(400);
+    currentUser = 'other';
+    expect((await call('POST', '/ai-dev-roundup/posts/images/sketchnotes', { ids: [id(1)] })).status).toBe(404);
+    expect(engine).not.toHaveBeenCalled();
   });
 });

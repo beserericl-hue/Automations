@@ -33,6 +33,23 @@ export default function StudioReview({ ctx }: { ctx: StudioContext }) {
   const channels = overview.data?.data.channels ?? [];
   const list = useMemo(() => posts.data?.data ?? [], [posts.data]);
   const [ticked, setTicked] = useState<string[]>([]);
+  const [bulkError, setBulkError] = useState('');
+  // "Generate image": each ticked post gets its link's own preview picture (free, instant).
+  const bulkImages = useMutation({
+    mutationFn: () => studioApi.linkPreviewImages(ed, ticked),
+    onSuccess: (r) => { ctx.notify(r.data.message); ctx.refresh(); setBulkError(''); },
+    onError: (e) => setBulkError(errText(e, 'Could not set the images')),
+  });
+  // "Generate sketch note": one engine job per few posts; each shows under "working" until it is done.
+  const bulkSketch = useMutation({
+    mutationFn: () => studioApi.makeSketchnotes(ed, ticked),
+    onSuccess: (r) => {
+      for (const j of r.jobs) ctx.track(j.jobId, `Making sketchnotes for ${j.numbers.map((n) => `#${n}`).join(', ')}`);
+      setBulkError('');
+    },
+    onError: (e) => setBulkError(errText(e, 'Could not start the sketchnotes')),
+  });
+  const sketching = bulkSketch.isPending || ctx.jobs.some((j) => /^Making sketchnotes/.test(j.label));
   useEffect(() => {
     setTicked((t) => {
       const kept = t.filter((id) => list.some((p) => p.id === id));
@@ -49,8 +66,20 @@ export default function StudioReview({ ctx }: { ctx: StudioContext }) {
           <button type="button" onClick={() => setTicked(list.filter((p) => p.state === 'approved').map((p) => p.id))} disabled={!list.some((p) => p.state === 'approved')} data-testid="review-select-approved"
             className="rounded border border-gray-300 px-2 py-1 dark:border-gray-600 disabled:opacity-50">Select approved</button>
           <button type="button" onClick={() => setTicked([])} disabled={!ticked.length} className="rounded px-2 py-1 text-gray-500 disabled:opacity-50">Clear</button>
+          <span className="mx-1 h-5 border-l border-gray-300 dark:border-gray-600" aria-hidden />
+          <button type="button" onClick={() => bulkImages.mutate()} disabled={!ticked.length || bulkImages.isPending} data-testid="bulk-image"
+            title="Sets each ticked post's picture to its link's own preview image (free). Posts that already have an image are left alone."
+            className="rounded border border-gray-300 px-2 py-1 dark:border-gray-600 disabled:opacity-50">
+            {bulkImages.isPending ? 'Getting images…' : `Generate image${ticked.length ? ` for ${ticked.length} selected` : ' for all selected'}`}
+          </button>
+          <button type="button" onClick={() => bulkSketch.mutate()} disabled={!ticked.length || sketching} data-testid="bulk-sketchnote"
+            title="Draws a sketchnote for each ticked post (uses credits, takes a few minutes)."
+            className="rounded border border-gray-300 px-2 py-1 dark:border-gray-600 disabled:opacity-50">
+            {sketching ? 'Making sketchnotes…' : `Generate sketch note${ticked.length ? ` for ${ticked.length} selected` : ' for all selected'}`}
+          </button>
         </div>
       )}
+      {bulkError && <p className="text-sm text-red-600" role="alert">{bulkError}</p>}
       <PublishBar ctx={ctx} ids={ticked} channels={channels} defaultChannels={ctx.edition.channels} onDone={() => setTicked([])} />
       {posts.isSuccess && list.length === 0 && (
         <p className="text-sm text-gray-500">No drafts. Pick topics on the Slate tab and generate drafts; they wait here for review.</p>

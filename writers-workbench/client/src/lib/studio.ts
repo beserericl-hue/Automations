@@ -199,6 +199,10 @@ export const studioApi = {
   revise: (ed: string, id: string, instruction: string) =>
     apiFetch<{ jobId: string }>(`/api/studio/${encodeURIComponent(ed)}/posts/${id}/revise`, { method: 'POST', body: JSON.stringify({ instruction }) }),
   makeImage: (ed: string, id: string) => apiFetch<{ jobId: string }>(`/api/studio/${encodeURIComponent(ed)}/posts/${id}/image`, { method: 'POST' }),
+  makeSketchnotes: (ed: string, ids: string[]) =>
+    apiFetch<{ jobs: Array<{ jobId: string; numbers: number[] }>; count: number }>(`/api/studio/${encodeURIComponent(ed)}/posts/images/sketchnotes`, { method: 'POST', body: JSON.stringify({ ids }) }),
+  linkPreviewImages: (ed: string, ids: string[]) =>
+    apiFetch<{ data: { set: number[]; message: string } }>(`/api/studio/${encodeURIComponent(ed)}/posts/images/link-preview`, { method: 'POST', body: JSON.stringify({ ids }) }),
   regenerate: (ed: string, id: string) => apiFetch<{ jobId: string }>(`/api/studio/${encodeURIComponent(ed)}/posts/${id}/regenerate`, { method: 'POST' }),
   undo: (ed: string, id: string) => apiFetch<{ data: { message: string } }>(`/api/studio/${encodeURIComponent(ed)}/posts/${id}/undo`, { method: 'POST' }),
   email: (ed: string, id: string) => apiFetch<{ data: { message: string } }>(`/api/studio/${encodeURIComponent(ed)}/posts/${id}/email`, { method: 'POST' }),
