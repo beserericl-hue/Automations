@@ -6,7 +6,7 @@ import { apiFetch, ApiError } from '../../lib/api';
 
 export interface SocialDelivery {
   channel: string;
-  status: 'submitted' | 'published' | 'failed' | 'dry_run';
+  status: 'submitted' | 'published' | 'failed' | 'dry_run' | 'skipped';
   attempts: number;
   public_url: string | null;
   detail: string | null;
@@ -51,6 +51,7 @@ const DELIVERY_LABEL: Record<string, string> = {
   submitted: 'Sent to Blotato, waiting for the platform to confirm',
   failed: 'Failed',
   dry_run: 'Dry run (not sent)',
+  skipped: 'Not applicable to this post',
 };
 
 interface Props {

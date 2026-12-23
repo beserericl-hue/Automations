@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { Route, Routes } from 'react-router-dom';
-import { renderWithProviders, screen, fireEvent, waitFor } from '../../test/test-utils';
+import { renderWithProviders, screen, fireEvent, waitFor, within } from '../../test/test-utils';
 import ContentStudio from './ContentStudio';
 import { apiFetch } from '../../lib/api';
 import { parseRanks } from '../../lib/studio';
@@ -41,7 +41,7 @@ beforeEach(() => {
   editions = [EDITION];
   vi.mocked(apiFetch).mockReset().mockImplementation(async (path: string) => {
     if (path === '/api/studio/editions') return { data: editions };
-    if (path === '/api/studio/ai-dev-roundup') return { data: { edition: EDITION, channels: [{ channel: 'li_agile', kind: 'linkedin', label: 'Agile page', enabled: true }], weeks: ['2026-11-02'], run: null } };
+    if (path === '/api/studio/ai-dev-roundup') return { data: { edition: EDITION, channels: [{ channel: 'li_agile', kind: 'linkedin', label: 'Agile page', enabled: true }, { channel: 'website', kind: 'website', label: 'TechAhir blog', enabled: true }], weeks: ['2026-11-02'], run: null } };
     if (path.startsWith('/api/studio/ai-dev-roundup/slate')) return { data: { radar: 'dev', week_of: '2026-11-02', topics: TOPICS } };
     if (path.startsWith('/api/studio/ai-dev-roundup/posts')) return { data: [DRAFT] };
     if (path === '/api/studio/ai-dev-roundup/generate') return { jobId: 'job-1', creditsCharged: 6 };
@@ -247,6 +247,40 @@ describe('ContentStudio: what Eric asked for on 2026-11-05', () => {
     await waitFor(() => expect(apiFetch).toHaveBeenCalledWith('/api/studio/ai-dev-roundup/topics', expect.objectContaining({ method: 'POST', body: JSON.stringify({ title: 'My own idea', url: 'https://example.com/a' }) })));
     await waitFor(() => expect(apiFetch).toHaveBeenCalledWith('/api/studio/ai-dev-roundup/generate', expect.objectContaining({ body: JSON.stringify({ topic_ids: ['t-own'], week_of: '2026-11-02' }) })));
     expect(await screen.findByTestId('studio-activity')).toHaveTextContent('Drafting “My own idea” (slate #4)');
+  });
+
+  // A Dev Radar roundup post has no blog article, so the blog refuses it with HTTP 400 and the post
+  // reads "partly posted" for ever. The channel is shown but locked, with the reason (DEV 2026-12-23).
+  it('Review: a link post cannot be sent to the blog, and says why', async () => {
+    render('/newsletter/studio/ai-dev-roundup');
+    fireEvent.click(await screen.findByTestId('studio-tab-review'));
+    fireEvent.click(await screen.findByTestId('review-select-all'));
+    const bar = screen.getByTestId('publish-bar');
+    expect(within(bar).getByLabelText('Channel TechAhir blog')).toBeDisabled();
+    expect(within(bar).getByLabelText('Channel Agile page')).not.toBeDisabled();
+    expect(within(bar).getByTestId('no-blog-note')).toHaveTextContent('no blog article');
+    // Scheduling sends only the channels it can actually post to.
+    fireEvent.click(within(bar).getByLabelText('Channel Agile page'));
+    fireEvent.click(within(bar).getByLabelText('Channel Agile page'));
+    fireEvent.click(within(bar).getByTestId('bulk-schedule'));
+    await waitFor(() => expect(apiFetch).toHaveBeenCalledWith('/api/studio/ai-dev-roundup/posts/schedule',
+      expect.objectContaining({ body: JSON.stringify({ ids: ['p1'], mode: 'next', channels: ['li_agile'] }) })));
+  });
+
+  it('Review: a draft with a blog article keeps the blog channel', async () => {
+    vi.mocked(apiFetch).mockImplementation(async (path: string) => {
+      if (path === '/api/studio/editions') return { data: editions };
+      if (path === '/api/studio/ai-dev-roundup') return { data: { edition: EDITION, channels: [{ channel: 'li_agile', kind: 'linkedin', label: 'Agile page', enabled: true }, { channel: 'website', kind: 'website', label: 'TechAhir blog', enabled: true }], weeks: ['2026-11-02'], run: null } };
+      if (path.startsWith('/api/studio/ai-dev-roundup/posts')) return { data: [{ ...DRAFT, body_md: '## A real article\n\nwith a body.' }] };
+      if (path.startsWith('/api/studio/ai-dev-roundup/slate')) return { data: { radar: 'dev', week_of: '2026-11-02', topics: TOPICS } };
+      return { data: null };
+    });
+    render('/newsletter/studio/ai-dev-roundup');
+    fireEvent.click(await screen.findByTestId('studio-tab-review'));
+    fireEvent.click(await screen.findByTestId('review-select-all'));
+    const bar = screen.getByTestId('publish-bar');
+    expect(within(bar).getByLabelText('Channel TechAhir blog')).not.toBeDisabled();
+    expect(within(bar).queryByTestId('no-blog-note')).toBeNull();
   });
 
   it('Review: select all, then the bulk bar acts on every draft', async () => {

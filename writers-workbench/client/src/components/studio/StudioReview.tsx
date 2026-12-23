@@ -80,7 +80,8 @@ export default function StudioReview({ ctx }: { ctx: StudioContext }) {
         </div>
       )}
       {bulkError && <p className="text-sm text-red-600" role="alert">{bulkError}</p>}
-      <PublishBar ctx={ctx} ids={ticked} channels={channels} defaultChannels={ctx.edition.channels} onDone={() => setTicked([])} />
+      <PublishBar ctx={ctx} ids={ticked} channels={channels} defaultChannels={ctx.edition.channels}
+        posts={list.filter((p) => ticked.includes(p.id))} onDone={() => setTicked([])} />
       {posts.isSuccess && list.length === 0 && (
         <p className="text-sm text-gray-500">No drafts. Pick topics on the Slate tab and generate drafts; they wait here for review.</p>
       )}
@@ -92,11 +93,27 @@ export default function StudioReview({ ctx }: { ctx: StudioContext }) {
   );
 }
 
-export function PublishBar({ ctx, ids, channels, defaultChannels, onDone, compact }: {
+const NO_BLOG_REASON =
+  'These are link posts with no blog article, so there is nothing to publish on the website. Add a blog body to a post to send it there.';
+
+/**
+ * A blog channel can only take a post that has a blog article. A Dev Radar link post has none
+ * (`body_md` is empty by design), and the blog refuses an empty body with HTTP 400, so the post
+ * went out on every social channel and still read "partly posted". Those channels are offered but
+ * locked off here, with the reason, and the publisher skips them too.
+ */
+function blogChannelsOff(channels: StudioChannel[], posts: StudioPost[]): Set<string> {
+  if (!posts.length || posts.some((p) => (p.body_md ?? '').trim())) return new Set();
+  return new Set(channels.filter((c) => c.kind === 'website').map((c) => c.channel));
+}
+
+export function PublishBar({ ctx, ids, channels, defaultChannels, posts, onDone, compact }: {
   ctx: StudioContext;
   ids: string[];
   channels: StudioChannel[];
   defaultChannels: string[];
+  /** The posts these buttons act on, so a channel they cannot use is not offered. */
+  posts: StudioPost[];
   onDone?: () => void;
   compact?: boolean;
 }) {
@@ -107,7 +124,9 @@ export function PublishBar({ ctx, ids, channels, defaultChannels, onDone, compac
   const [slot, setSlot] = useState<'morning' | 'afternoon'>('morning');
   const [at, setAt] = useState('');
   const [error, setError] = useState('');
-  const active = chosen ?? defaultChannels.filter((c) => channels.some((x) => x.channel === c));
+  const off = useMemo(() => blogChannelsOff(channels, posts), [channels, posts]);
+  const picked = chosen ?? defaultChannels.filter((c) => channels.some((x) => x.channel === c));
+  const active = picked.filter((c) => !off.has(c));
 
   const act = useMutation({
     mutationFn: (action: string) => studioApi.action(ed, ids, action),
@@ -132,13 +151,16 @@ export function PublishBar({ ctx, ids, channels, defaultChannels, onDone, compac
         {!compact && <span className="font-medium text-gray-700 dark:text-gray-200">{ids.length} selected</span>}
         <span className="text-gray-500">Channels:</span>
         {channels.map((c) => (
-          <label key={c.channel} className="flex items-center gap-1">
+          <label key={c.channel} className={`flex items-center gap-1 ${off.has(c.channel) ? 'text-gray-400 dark:text-gray-500' : ''}`}
+            title={off.has(c.channel) ? NO_BLOG_REASON : undefined}>
             <input type="checkbox" checked={active.includes(c.channel)} aria-label={`Channel ${c.label}`}
+              disabled={off.has(c.channel)}
               onChange={(e) => setChosen(e.target.checked ? [...active, c.channel] : active.filter((x) => x !== c.channel))} />
             {c.label}
           </label>
         ))}
       </div>
+      {off.size > 0 && <p className="text-xs text-gray-500" data-testid="no-blog-note">{NO_BLOG_REASON}</p>}
       <div className="flex flex-wrap items-center gap-2">
         <button type="button" disabled={disabled} onClick={() => act.mutate('approve')} data-testid={compact ? undefined : 'bulk-approve'}
           className="rounded border border-gray-300 px-3 py-1.5 dark:border-gray-600 disabled:opacity-50">Approve</button>
@@ -343,7 +365,7 @@ function DraftCard({ ctx, post, channels, ticked, onTick }: {
         </button>
       )}
       {open && !editing && publishOpen && (
-        <div className="mt-2"><PublishBar ctx={ctx} ids={[post.id]} channels={channels} defaultChannels={post.channels} compact /></div>
+        <div className="mt-2"><PublishBar ctx={ctx} ids={[post.id]} channels={channels} defaultChannels={post.channels} posts={[post]} compact /></div>
       )}
       {error && <p className="mt-2 text-sm text-red-600" role="alert">{error}</p>}
     </article>
