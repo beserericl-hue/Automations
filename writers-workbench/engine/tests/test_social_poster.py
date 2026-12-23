@@ -652,3 +652,85 @@ async def test_a_dry_run_names_the_platform_and_the_missing_image(db: FakeSupaba
     d = _deliveries(db)
     assert "would send to Bluesky with the user's Blotato key (account 5)" in d["bluesky_eric"]["detail"]
     assert "would fail: Pinterest needs an image" in d["pinterest_eric"]["detail"]
+
+
+# ---------------------------------------------------------------------------
+# A link post has no blog: the website channel is skipped, not failed (DEV 2026-12-23).
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_link_post_skips_the_website_and_still_counts_as_posted(db: FakeSupabase) -> None:
+    """A Dev Radar roundup post has no blog body. Before this, the website leg sent an empty
+    bodyMarkdown, the blog answered HTTP 400, and the row sat at 'partial' through three retries
+    while LinkedIn had already gone out."""
+    _row(db, body_md="", linkedin_content="Read this: https://example.com/x", category="ROUNDUP")
+    net = _Net()
+    result = await poster.run_tick(db, net.transport(), now=NOW, mode="live")
+
+    # Nothing was sent to the blog; LinkedIn still went out.
+    assert [c[1] for c in net.calls if c[0] == "POST"] == ["https://backend.blotato.com/v2/posts"]
+    d = _deliveries(db)
+    assert d["website"]["status"] == "skipped"
+    assert "no blog article" in d["website"]["detail"]
+    assert d["website"]["request"] is None
+    assert d["li_techahir"]["status"] == "submitted"
+
+    # The post reads as done, with no error on it, and is never retried.
+    row = db.tables["social_schedule_v2"][0]
+    assert (result.posted, result.partial, result.failed) == (1, 0, 0)
+    assert row["state"] == "posted" and row["last_error"] is None
+    again = await poster.run_tick(db, net.transport(), now=NOW + timedelta(minutes=30), mode="live")
+    assert again.claimed == 0
+
+
+@pytest.mark.asyncio
+async def test_a_blog_whose_body_is_only_the_linkedin_draft_is_skipped_too(db: FakeSupabase) -> None:
+    """``blog_body`` drops everything after '## LinkedIn'. A body that is nothing else leaves the
+    blog with an empty article, which is the same 400 — so it is skipped on the same rule."""
+    _row(db, body_md="## LinkedIn\n\nthe LI draft")
+    await poster.run_tick(db, _Net().transport(), now=NOW, mode="live")
+    assert _deliveries(db)["website"]["status"] == "skipped"
+
+
+@pytest.mark.asyncio
+async def test_a_link_posts_website_leg_is_skipped_in_a_dry_run_as_well(db: FakeSupabase) -> None:
+    _row(db, body_md="")
+    await poster.run_tick(db, _Net().transport(), now=NOW, mode="dry_run")
+    d = _deliveries(db)
+    assert d["website"]["status"] == "skipped" and d["li_techahir"]["status"] == "dry_run"
+
+
+def test_has_blog_body_tells_an_article_from_a_link_post() -> None:
+    assert ch.has_blog_body({"body_md": "# Ship it\n\nBody."}) is True
+    assert ch.has_blog_body({"body_md": ""}) is False
+    assert ch.has_blog_body({"body_md": "   \n  "}) is False
+    assert ch.has_blog_body({}) is False
+    assert ch.has_blog_body({"body_md": "## LinkedIn\n\nonly the draft"}) is False
+
+
+@pytest.mark.asyncio
+async def test_a_database_without_migration_062_still_posts_the_social_channels(
+    db: FakeSupabase, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Deploy order must not cost the post its social channels.
+
+    Until migration 062 widens the CHECK, writing a 'skipped' delivery is rejected. That must not
+    abort the row before LinkedIn is sent — it degrades to the old behaviour ('partial'), no worse.
+    """
+    real = poster._write_delivery
+
+    async def reject_skipped(*a: Any, **kw: Any) -> dict[str, Any]:
+        if kw.get("status") == "skipped":
+            raise RuntimeError('violates check constraint "social_schedule_deliveries_v2_status_check"')
+        return await real(*a, **kw)
+
+    monkeypatch.setattr(poster, "_write_delivery", reject_skipped)
+    _row(db, body_md="")
+    net = _Net()
+    result = await poster.run_tick(db, net.transport(), now=NOW, mode="live")
+
+    d = _deliveries(db)
+    assert "website" not in d  # nothing was sent to the blog, and nothing was recorded
+    assert d["li_techahir"]["status"] == "submitted"  # the post still went out
+    assert result.partial == 1 and db.tables["social_schedule_v2"][0]["state"] == "partial"

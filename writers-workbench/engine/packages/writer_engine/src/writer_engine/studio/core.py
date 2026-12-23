@@ -67,6 +67,9 @@ class StudioEdition:
     settings: dict[str, Any] = field(default_factory=dict)
     """The radar subscription's settings (``brand``, ``slate_email``, …), so the drafts speak as this
     account's brand (migration 038 settings; see ``writer_engine.radar.brand``)."""
+    website_channels: tuple[str, ...] = field(default_factory=tuple)
+    """Which of the user's channels are blogs. A post with no blog article is not drafted onto one
+    (``drafting.draft_row``): the blog refuses an empty body and the post sits at "partly posted"."""
 
 
 async def _rows(query: Any) -> list[dict[str, Any]]:
@@ -91,7 +94,7 @@ async def studio_editions(client: Any, user_id: str) -> list[StudioEdition]:
         .eq("url_type", "radar")
     )
     out: list[StudioEdition] = []
-    own_channels: tuple[str, ...] | None = None
+    own = await _own_channels(client, user_id)
     for e in editions:
         eid = str(e["id"])
         radar_urls = {
@@ -107,9 +110,7 @@ async def studio_editions(client: Any, user_id: str) -> list[StudioEdition]:
                 if not chans:
                     # No channels chosen: every channel the user has switched on. The TechAhir defaults
                     # apply only to the account that has those channels (another user has none of them).
-                    if own_channels is None:
-                        own_channels = await _own_enabled_channels(client, user_id)
-                    chans = own_channels or DEFAULT_CHANNELS.get(radar, ("website",))
+                    chans = own.enabled or DEFAULT_CHANNELS.get(radar, ("website",))
                 out.append(
                     StudioEdition(
                         user_id=user_id,
@@ -118,15 +119,27 @@ async def studio_editions(client: Any, user_id: str) -> list[StudioEdition]:
                         name=str(e.get("display_name") or eid),
                         channels=chans,
                         settings=settings,
+                        website_channels=own.websites,
                     )
                 )
                 break
     return out
 
 
-async def _own_enabled_channels(client: Any, user_id: str) -> tuple[str, ...]:
-    rows = await _rows(client.table(CHANNELS).select("channel,enabled").eq("user_id", user_id))
-    return tuple(str(r["channel"]) for r in rows if r.get("enabled", True))
+@dataclass(frozen=True)
+class _OwnChannels:
+    enabled: tuple[str, ...]
+    websites: tuple[str, ...]
+    """Every blog channel the user has, switched on or not: a channel switched off still must not be
+    drafted onto a post with no blog article, in case it is switched on before the post goes out."""
+
+
+async def _own_channels(client: Any, user_id: str) -> _OwnChannels:
+    rows = await _rows(client.table(CHANNELS).select("channel,kind,enabled").eq("user_id", user_id))
+    return _OwnChannels(
+        enabled=tuple(str(r["channel"]) for r in rows if r.get("enabled", True)),
+        websites=tuple(str(r["channel"]) for r in rows if str(r.get("kind") or "") == "website"),
+    )
 
 
 async def resolve_owned_edition(client: Any, user_id: str, edition_id: str) -> StudioEdition:

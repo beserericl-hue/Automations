@@ -89,7 +89,17 @@ KIE_RECORD = "https://api.kie.ai/api/v1/playground/recordInfo"
 KIE_TIMEOUT_S = 180
 """n8n's Publish All v2 gave up on the image after 180s and posted without it. Same here."""
 
-OK_DELIVERY = frozenset({"published", "submitted", "dry_run"})
+OK_DELIVERY = frozenset({"published", "submitted", "dry_run", "skipped"})
+"""Delivery statuses that leave nothing to do. ``skipped`` is a channel this post was never going
+to suit (a Dev Radar link post has no blog for a website), so the row settles ``posted`` and the
+channel is not retried — it is not a failure to show the owner or to count against the post."""
+
+NO_BLOG_BODY = (
+    "this post has no blog article, so there is nothing to publish on the website "
+    "(Dev Radar link posts are social only)"
+)
+"""Why a website channel is skipped. Sending the post anyway is an empty ``bodyMarkdown``, which
+the blog refuses with ``HTTP 400 {"error": "bodyMarkdown is required"}`` on every attempt."""
 BLOTATO_PENDING = frozenset({"in-progress", "pending", "queued", "processing", "scheduled"})
 
 
@@ -131,6 +141,15 @@ _URL = re.compile(r"https?://\S+")
 def blog_body(body_md: str) -> str:
     """The blog markdown without the LinkedIn draft the writers append after a ``## LinkedIn`` heading."""
     return _LINKEDIN_SECTION.split(body_md or "", maxsplit=1)[0].strip()
+
+
+def has_blog_body(row: dict[str, Any]) -> bool:
+    """Whether this post carries a blog article, i.e. whether a website channel has anything to post.
+
+    A Trend Radar draft has one; a Dev Radar roundup post is a hook, a summary, a link and a CTA,
+    written straight into ``linkedin_content`` with ``body_md`` empty on purpose.
+    """
+    return bool(blog_body(str(row.get("body_md") or "")))
 
 
 def excerpt_for(body_md: str, meta_description: str = "") -> str:

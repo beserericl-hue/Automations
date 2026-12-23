@@ -10,7 +10,7 @@ import { STATE_LABEL, studioApi, whenLabel, type StudioPost } from '../../lib/st
 import type { StudioContext } from './ContentStudio';
 import { PublishBar } from './StudioReview';
 
-const DELIVERY: Record<string, string> = { published: 'posted', submitted: 'sent, awaiting LinkedIn', failed: 'failed', dry_run: 'dry run (not sent)' };
+const DELIVERY: Record<string, string> = { published: 'posted', submitted: 'sent, awaiting LinkedIn', failed: 'failed', dry_run: 'dry run (not sent)', skipped: 'not applicable to this post' };
 
 export default function StudioQueue({ ctx }: { ctx: StudioContext }) {
   const ed = ctx.edition.edition_id;
@@ -73,7 +73,7 @@ function QueueRow({ ctx, post, channels }: { ctx: StudioContext; post: StudioPos
           <button type="button" onClick={() => act.mutate('cancel')} className="rounded px-2 py-1 text-red-600">Cancel</button>
         </>}
       </div>
-      {moving && <div className="mt-2"><PublishBar ctx={ctx} ids={[post.id]} channels={channels} defaultChannels={post.channels} compact onDone={() => setMoving(false)} /></div>}
+      {moving && <div className="mt-2"><PublishBar ctx={ctx} ids={[post.id]} channels={channels} defaultChannels={post.channels} posts={[post]} compact onDone={() => setMoving(false)} /></div>}
       {error && <p className="mt-1 text-red-600" role="alert">{error}</p>}
     </div>
   );

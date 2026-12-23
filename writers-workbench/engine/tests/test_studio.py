@@ -59,7 +59,7 @@ def _db() -> FakeSupabase:
         {"user_id": OTHER, "edition_id": "theirs", "url": "radar://dev", "url_type": "radar", "active": True},
     ]
     db.tables["social_channels_v2"] = [
-        {"user_id": OWNER, "channel": c, "enabled": True}
+        {"user_id": OWNER, "channel": c, "kind": "website" if c == "website" else "linkedin", "enabled": True}
         for c in ("website", "li_techahir", "li_agile", "li_personal")
     ]
     week = "2026-11-02"
@@ -304,6 +304,57 @@ async def test_roundup_drafts_need_the_source_link(monkeypatch: pytest.MonkeyPat
     assert [d["rank"] for d in out["drafted"]] == [1]
     assert [f["rank"] for f in out["failed"]] == [2]
     assert db.tables["social_schedule_v2"][0]["include_image"] is False
+
+
+@pytest.mark.asyncio
+async def test_a_link_post_is_not_drafted_onto_the_blog(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A roundup post has no blog body, so the edition's website channel is left off the draft.
+
+    It used to be stamped on with the rest, and the post then sat at "partly posted" for ever: the
+    blog refuses an empty bodyMarkdown with HTTP 400 (41 posts queued that way, DEV 2026-12-23).
+    """
+    db = _db()
+    db.tables["radar_subscriptions_v2"][0]["settings"]["channels"] = ["website", "li_techahir", "li_agile"]
+    ed = await core.resolve_edition(db, OWNER, "ai-dev-roundup")
+    assert ed.channels == ("website", "li_techahir", "li_agile")
+    assert ed.website_channels == ("website",)
+    _w, topics = await core.topics_by_rank(db, ed, "1")
+
+    async def structured(router: Any, **kw: Any) -> Any:
+        from writer_engine.radar.drafts import RoundupPosts
+
+        return RoundupPosts(posts=[{"i": 0, "content": "Hook\n🔗 Read: https://example.com/1"}]), None
+
+    monkeypatch.setattr("writer_engine.radar.drafts.complete_structured", structured)
+    await drafting.generate(db, ed, topics, router=FakeRouter())
+    row = db.tables["social_schedule_v2"][0]
+    assert row["body_md"] == "" and row["channels"] == ["li_techahir", "li_agile"]
+
+
+@pytest.mark.asyncio
+async def test_a_blog_draft_still_goes_to_the_website() -> None:
+    """The other half of the rule: a Trend Radar draft has an article, so it keeps the blog."""
+    db = _db()
+    ed = await core.resolve_edition(db, OWNER, "ai-mvp")
+    _w, topics = await core.topics_by_rank(db, ed, "1")
+    await drafting.generate(db, ed, topics, router=FakeRouter())
+    row = db.tables["social_schedule_v2"][0]
+    assert row["body_md"] and row["channels"] == ["website", "li_techahir"]
+
+
+def test_post_channels_drops_only_the_users_own_blogs() -> None:
+    ed = core.StudioEdition(
+        user_id=OWNER,
+        edition_id="e",
+        radar="dev",
+        name="E",
+        channels=("techahir_blog", "li_agile", "threads_me"),
+        website_channels=("techahir_blog",),
+    )
+    link_post = {"body_md": ""}
+    article = {"body_md": "# Real article\n\ntext"}
+    assert drafting.post_channels(ed, link_post) == ["li_agile", "threads_me"]
+    assert drafting.post_channels(ed, article) == ["techahir_blog", "li_agile", "threads_me"]
 
 
 @pytest.mark.asyncio

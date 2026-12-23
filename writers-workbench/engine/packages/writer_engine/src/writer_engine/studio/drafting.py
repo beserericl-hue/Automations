@@ -53,6 +53,22 @@ def _external_id(ed: StudioEdition, topic: dict[str, Any]) -> str:
     return f"studio-{ed.radar}-{week}-r{topic.get('rank')}-{secrets.token_hex(3)}"
 
 
+def post_channels(ed: StudioEdition, post: dict[str, Any]) -> list[str]:
+    """The edition's channels, less any blog this post has no article for.
+
+    A Dev Radar roundup post is a link post: ``body_md`` is empty by design. Sending one to a blog is
+    an empty ``bodyMarkdown``, which the blog refuses with HTTP 400 on every retry, so the post went
+    out on every social channel and still read "partly posted" (41 posts queued that way, DEV
+    2026-12-23). The publisher skips such a channel too (``social.poster.post_row``); this keeps it
+    off the draft in the first place, so the Review tab shows what will actually happen.
+    """
+    chans = list(ed.channels) or ["website"]
+    if ch.has_blog_body(post):
+        return chans
+    websites = set(ed.website_channels) or {"website"}
+    return [c for c in chans if c not in websites]
+
+
 def draft_row(ed: StudioEdition, topic: dict[str, Any], post: dict[str, Any]) -> dict[str, Any]:
     title = str(post.get("title") or topic.get("title") or "Untitled").strip()[:500]
     return {
@@ -67,7 +83,7 @@ def draft_row(ed: StudioEdition, topic: dict[str, Any], post: dict[str, Any]) ->
         "category": (str(post.get("category") or "") or "INSIGHTS").upper()[:60],
         "include_image": bool(post.get("include_image", False)),
         "post_status": "published",
-        "channels": list(ed.channels) or ["website"],
+        "channels": post_channels(ed, post),
         "scheduled_date": None,
         "scheduled_at": None,
         "slot": "morning",

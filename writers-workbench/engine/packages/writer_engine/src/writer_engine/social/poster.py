@@ -314,6 +314,30 @@ async def post_row(
                 detail=f"channel {name} is {reason} for this user",
             )
             continue
+        # A website channel on a post with no blog article has nothing to send: the blog refuses an
+        # empty bodyMarkdown with HTTP 400, so the post went out everywhere else and sat at 'partial'
+        # for three retries. Skipped instead, with the reason, so the row settles 'posted'.
+        if channel.kind == "website" and not ch.has_blog_body(row):
+            try:
+                deliveries[channel.channel] = await _write_delivery(
+                    client,
+                    row["id"],
+                    channel.channel,
+                    deliveries.get(channel.channel),
+                    status="skipped",
+                    request=None,
+                    detail=f"channel {channel.channel} skipped: {ch.NO_BLOG_BODY}",
+                )
+            except Exception as exc:  # noqa: BLE001 - a database without migration 062 rejects the status
+                # Deploy order must not cost the post its social channels: the blog is left unsent
+                # either way, and the row settles 'partial' as it did before, not worse.
+                logger.warning(
+                    "social.skip_not_recorded",
+                    schedule_id=row["id"],
+                    channel=channel.channel,
+                    error=f"{type(exc).__name__}: {exc}"[:200],
+                )
+            continue
         wanted.append(channel)
 
     cover, media_url, image_note = await _cover(transport, row, wanted, live=live, creds=creds)
