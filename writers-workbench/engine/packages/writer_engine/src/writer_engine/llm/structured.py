@@ -13,11 +13,43 @@ from typing import TypeVar
 
 from pydantic import BaseModel, ValidationError
 
+from writer_engine.telemetry.logging import get_logger
+
 from .router import LLMResponse, LLMRouter
+
+logger = get_logger("llm.structured")
 
 T = TypeVar("T", bound=BaseModel)
 
 _JSON_FENCE = re.compile(r"```(?:json)?\s*(.*?)```", re.DOTALL)
+
+TRUNCATION_RETRY_FLOOR = 8192
+"""The smallest budget a retry-after-truncation is worth making. Below this, doubling a small cap
+(1024 -> 2048) just truncates again and costs another call."""
+
+TRUNCATION_RETRY_CEILING = 32000
+"""As far as a retry will go on its own. Past this the ask itself is too big, and the author is told
+so rather than the engine spending a third large call."""
+
+TOO_LONG = (
+    "The model's answer was too long to finish, so it could not be read. "
+    "Try again, or narrow what you are asking it to change."
+)
+"""Said to the author in place of a JSON parser's character offset, which means nothing to them."""
+
+
+def _wider(max_tokens: int) -> int:
+    return min(max(max_tokens * 2, TRUNCATION_RETRY_FLOOR), TRUNCATION_RETRY_CEILING)
+
+
+def _truncated(response: object) -> bool:
+    """Whether the reply was cut off, tolerating a router that does not report it.
+
+    ``LLMRouter`` is a duck-typed seam: the hub, the step services and the tests all pass their own
+    objects through it, and one without the field must degrade to "assume it finished", not raise.
+    Read straight off the attribute, the hub turned the AttributeError into a routing failure and
+    every studio command came back as plain conversation."""
+    return bool(getattr(response, "truncated", False))
 
 
 def extract_json(text: str) -> str:
@@ -66,6 +98,31 @@ async def complete_structured(
         temperature=temperature,
         stream=stream,
     )
+    # A reply that ran into max_tokens stops mid-token, so its JSON cannot close. Repairing it is
+    # hopeless — the missing half was never written — and the repair call inherited the same budget
+    # and truncated in turn, which is how a canon-sync proposal reached the author as "Expecting
+    # value: line 160 column 16 (char 15968)". Ask again with room instead.
+    if _truncated(response):
+        wider = _wider(max_tokens)
+        if wider > max_tokens:
+            logger.warning(
+                "llm.structured_truncated_retry",
+                schema=schema.__name__,
+                model=model,
+                max_tokens=max_tokens,
+                retry_max_tokens=wider,
+            )
+            response = await router.complete(
+                provider=provider,
+                model=model,
+                system=system + "\n\nReply with strict JSON only.",
+                prompt=prompt,
+                max_tokens=wider,
+                temperature=temperature,
+                stream=stream,
+            )
+        if _truncated(response):
+            raise ValueError(TOO_LONG)
     try:
         return _parse(response.text, schema), response
     except ValueError as first:
@@ -74,10 +131,14 @@ async def complete_structured(
             model=model,
             system="You convert a reply into the JSON object it was supposed to be. Reply with that JSON object only.",
             prompt=_repair_prompt(response.text, schema, str(first)),
-            max_tokens=max_tokens,
+            # The repair restates the whole reply as JSON, so it needs at least as much room as the
+            # reply it was handed, plus headroom for the JSON around it.
+            max_tokens=_wider(max_tokens),
             temperature=0.0,
             stream=stream,
         )
+        if _truncated(repair):
+            raise ValueError(TOO_LONG) from first
         return _parse(repair.text, schema), repair
 
 

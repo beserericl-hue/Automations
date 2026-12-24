@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { chapterRowProps } from '../../lib/last-chapter';
 import { useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { supabase } from '../../config/supabase';
@@ -144,6 +145,7 @@ function ContentRow({ item }: { item: PublishedContent }) {
 
   return (
     <tr
+      {...chapterRowProps(item.id)}
       onClick={() => navigate(`/content/${item.id}`)}
       className="hover:bg-gray-50 dark:hover:bg-gray-800 cursor-pointer transition-colors"
     >

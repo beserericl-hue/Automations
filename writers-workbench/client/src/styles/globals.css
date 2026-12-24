@@ -71,3 +71,19 @@
   background-color: rgba(250, 204, 21, 0.60);
   box-shadow: 0 0 0 2px rgba(250, 204, 21, 0.60);
 }
+
+/* The chapter row you came back to (lib/last-chapter). It fades out on its own: the point is to
+   catch the eye on arrival, not to leave a selection behind that has to be dismissed. */
+@keyframes chapter-row-returned {
+  0%   { background-color: rgba(250, 204, 21, 0.38); }
+  70%  { background-color: rgba(250, 204, 21, 0.30); }
+  100% { background-color: transparent; }
+}
+tr.chapter-row-returned,
+tr.chapter-row-returned > td {
+  animation: chapter-row-returned 2.6s ease-out forwards;
+}
+@media (prefers-reduced-motion: reduce) {
+  tr.chapter-row-returned,
+  tr.chapter-row-returned > td { animation: none; background-color: rgba(250, 204, 21, 0.28); }
+}

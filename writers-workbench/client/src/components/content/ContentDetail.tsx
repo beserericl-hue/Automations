@@ -13,6 +13,7 @@ import ConfirmDialog from '../shared/ConfirmDialog';
 import VersionHistory from './VersionHistory';
 import ImageGallery from '../images/ImageGallery';
 import { contentToHtml } from '../../lib/content-utils';
+import { rememberChapter } from '../../lib/last-chapter';
 import QAReportPanel from './QAReportPanel';
 import AnnotationsPanel from './AnnotationsPanel';
 import ProvenancePanel from './ProvenancePanel';
@@ -30,6 +31,9 @@ import type { PublishedContent, GeneratedImage } from '../../types/database';
 export default function ContentDetail() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
+  // So the list this chapter came from can scroll back to it instead of opening at the top of a
+  // hundred chapters (see lib/last-chapter).
+  useEffect(() => { rememberChapter(id); }, [id]);
   const queryClient = useQueryClient();
   const { profile, isImpersonating } = useUser();
   const userId = profile?.user_id;

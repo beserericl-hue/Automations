@@ -6714,6 +6714,22 @@ PASSAGE_FIX_MIN_RATIO = 0.6
 PASSAGE_FIX_MAX_RATIO = 1.5
 
 
+CANON_SYNC_MAX_TOKENS = 16000
+"""A canon-sync proposal restates every description it corrects IN FULL, so its length scales with
+how much of the cast and bible the chapter touches (up to 60 cast entries and 80 bible entries).
+At 4096 - below complete_structured's own 8192 default - a chapter with a long beat and several
+changed entries ran out mid-JSON, and the author saw the parser's character offset. Found on
+chapter 39 of The Ossuary, 2026-12-24."""
+
+
+def _canon_reason(exc: Exception) -> str:
+    """What to tell the author. A JSON parser's line and column mean nothing to them."""
+    detail = str(exc)
+    if "too long to finish" in detail:
+        return detail
+    return "The model's answer could not be read. Try again."
+
+
 async def _op_sync_canon(payload: dict) -> dict:
     """Propose the outline and story bible changes that make them agree with a chapter's text.
 
@@ -6790,12 +6806,12 @@ async def _op_sync_canon(payload: dict) -> dict:
             system=system,
             prompt=prompt,
             schema=CanonSync,
-            max_tokens=4096,
+            max_tokens=CANON_SYNC_MAX_TOKENS,
         )
     except ProviderNotRegistered:
         return {"ok": False, "reason": "No writing model is available on this server."}
     except ValueError as exc:
-        return {"ok": False, "reason": f"The model's answer could not be read ({str(exc)[:80]})."}
+        return {"ok": False, "reason": _canon_reason(exc)}
     if not out.summary.strip():
         # A reply in other keys parses to an all-empty object (unknown keys are ignored). Ask once more.
         try:
@@ -6807,10 +6823,10 @@ async def _op_sync_canon(payload: dict) -> dict:
                 prompt=prompt
                 + "\n\nYour previous reply used the wrong keys or left summary empty. Use exactly the keys given.",
                 schema=CanonSync,
-                max_tokens=4096,
+                max_tokens=CANON_SYNC_MAX_TOKENS,
             )
         except ValueError as exc:
-            return {"ok": False, "reason": f"The model's answer could not be read ({str(exc)[:80]})."}
+            return {"ok": False, "reason": _canon_reason(exc)}
         if not out.summary.strip():
             return {"ok": False, "reason": "The model's answer could not be read. Try again."}
     proposal = out.model_dump()

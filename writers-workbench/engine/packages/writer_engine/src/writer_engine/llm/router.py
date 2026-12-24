@@ -51,6 +51,11 @@ class LLMResponse:
     search_context_size: str | None = None
     # Provider message / response id, stored as token_usage_v2.request_id.
     request_id: str = ""
+    # The reply ran into max_tokens and was CUT OFF mid-sentence (Anthropic stop_reason, Gemini
+    # finish_reason MAX_TOKENS). It was only logged before, so a structured call could not tell a
+    # truncated reply from a malformed one and sent the cut-off text to a repair call with the same
+    # budget, which truncated too. complete_structured now retries with more room instead.
+    truncated: bool = False
 
 
 class TokenBudget(Protocol):

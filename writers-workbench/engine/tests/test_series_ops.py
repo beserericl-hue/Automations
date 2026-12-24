@@ -1224,6 +1224,57 @@ class TestSyncCanon:
     def test_no_text_is_refused(self) -> None:
         assert asyncio.run(M._op_sync_canon({"chapter_text": " "}))["ok"] is False
 
+    def test_it_asks_for_enough_room_to_finish_the_proposal(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A proposal restates every corrected description in full, so it needs real room.
+
+        At 4096 — below complete_structured's own 8192 default — chapter 39 of The Ossuary ran out
+        mid-JSON and the author saw "Expecting value: line 160 column 16 (char 15968)".
+        """
+        monkeypatch.setattr(M, "get_router", lambda service=None: object())
+        budgets: list[int] = []
+
+        async def fake(_router: Any, **k: Any) -> tuple[Any, None]:
+            budgets.append(int(k["max_tokens"]))
+            return CanonSync(summary="ok"), None
+
+        monkeypatch.setattr(M, "complete_structured", fake)
+        assert self.run()["ok"] is True
+        assert budgets == [M.CANON_SYNC_MAX_TOKENS]
+        assert M.CANON_SYNC_MAX_TOKENS >= 8192
+
+    def test_a_cut_off_answer_is_explained_in_words_not_a_json_offset(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(M, "get_router", lambda service=None: object())
+
+        async def fake(_router: Any, **_k: Any) -> tuple[Any, None]:
+            raise ValueError(
+                "The model's answer was too long to finish, so it could not be read. "
+                "Try again, or narrow what you are asking it to change."
+            )
+
+        monkeypatch.setattr(M, "complete_structured", fake)
+        out = self.run()
+        assert out["ok"] is False
+        assert "too long to finish" in out["reason"]
+
+    def test_an_unreadable_answer_does_not_show_the_parsers_offset(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """What the author used to see. A line and column number is not something they can act on."""
+        monkeypatch.setattr(M, "get_router", lambda service=None: object())
+
+        async def fake(_router: Any, **_k: Any) -> tuple[Any, None]:
+            raise ValueError(
+                "LLM did not return valid JSON: Expecting value: line 160 column 16 (char 15968)"
+            )
+
+        monkeypatch.setattr(M, "complete_structured", fake)
+        out = self.run()
+        assert out["ok"] is False
+        assert "Expecting value" not in out["reason"] and "char 15968" not in out["reason"]
+        assert out["reason"] == "The model's answer could not be read. Try again."
+
 
 class TestRecommendCliffhangers:
     def _setup(self, monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str, dict]]:

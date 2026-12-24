@@ -19,6 +19,7 @@ import OutlineReviseBox from './OutlineReviseBox';
 import SeriesBiblePanel, { isSeriesBibleEntry, pickSeriesBible } from './SeriesBiblePanel';
 import CostDashboard from '../cost/CostDashboard';
 import { startChapterAction, type ChapterAction } from '../../lib/chapterActions';
+import { chapterRowProps, useRestoreChapterScroll } from '../../lib/last-chapter';
 import { useEngineJobQueue } from '../../hooks/useEngineJobQueue';
 import { useChapterRepair } from '../../hooks/useChapterRepair';
 import { useImageGenerator } from '../../hooks/useImageGenerator';
@@ -373,6 +374,11 @@ export default function ProjectDetail() {
     }
     return out;
   }, [project?.outline, bibleEntries]);
+
+  // Back from a chapter returns to that chapter's row, not to the top of the list. Must stay ABOVE
+  // the loading / error / not-found returns below: a hook after an early return is a hook that runs
+  // on some renders and not others (guarded by ProjectDetail.loaded.test.tsx).
+  useRestoreChapterScroll(!!chapters?.length);
 
   if (isLoading) {
     return <div className="flex items-center justify-center h-64 text-sm text-gray-500">Loading...</div>;
@@ -1310,7 +1316,7 @@ function ChaptersTab({
             return (
               <Fragment key={ch.id}>
               {startsBook && thisBook && <BookHeaderRow book={thisBook} total={books.length} colSpan={7} projectId={projectId} />}
-              <tr className="hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors">
+              <tr {...chapterRowProps(ch.id)} className="hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors">
                 <td className="px-4 py-3 text-sm text-gray-500">
                   {chapterDisplay}
                 </td>
@@ -1877,7 +1883,7 @@ function QATab({ chapters, qaByChapter, userId }: {
               const key = `qa-fix:${ch.id}`;
               const fixing = jobQueue.stateOf(key) === 'queued';
               return (
-                <tr key={ch.id} className="border-t border-gray-100 dark:border-gray-800">
+                <tr key={ch.id} {...chapterRowProps(ch.id)} className="border-t border-gray-100 dark:border-gray-800">
                   <td className="px-4 py-2 text-gray-500">{num}</td>
                   <td className="px-4 py-2">
                     <Link to={`/content/${ch.id}`} className="font-medium text-brand-700 hover:text-brand-800 dark:text-brand-300">{ch.title}</Link>
