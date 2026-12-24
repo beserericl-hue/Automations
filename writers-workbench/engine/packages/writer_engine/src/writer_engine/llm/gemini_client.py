@@ -14,9 +14,12 @@ from google.genai import types
 
 from writer_engine.config import get_settings
 from writer_engine.rate_limit.retry import with_retry
+from writer_engine.telemetry.logging import get_logger
 from writer_engine.telemetry.metrics import LLM_CALLS, LLM_TOKENS
 
 from .router import LLMResponse
+
+logger = get_logger("llm.gemini")
 
 THINKING_HEADROOM = 8192
 """Gemini 2.5 models think before they answer, and the thinking tokens count against
@@ -92,6 +95,14 @@ class GeminiAdapter:
         in_tok = prompt_tok - cached
         out_tok = int(getattr(usage, "candidates_token_count", 0) or 0) + thoughts
         text = response.text or ""
+        # MAX_TOKENS here means the same thing Anthropic's stop_reason does: the reply was cut off.
+        candidates = getattr(response, "candidates", None) or []
+        finish = str(getattr(candidates[0], "finish_reason", "") or "") if candidates else ""
+        truncated = finish.upper().endswith("MAX_TOKENS")
+        if truncated:
+            logger.warning(
+                "llm.truncated", model=model, max_tokens=max_tokens, chars=len(text), stream=stream
+            )
 
         LLM_CALLS.labels(service=self._service, provider=self.provider, model=model, status="ok").inc()
         if in_tok:
@@ -111,4 +122,5 @@ class GeminiAdapter:
             model=model,
             provider=self.provider,
             request_id=str(getattr(response, "response_id", "") or ""),
+            truncated=truncated,
         )

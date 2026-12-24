@@ -139,4 +139,5 @@ class AnthropicAdapter:
             model=model,
             provider=self.provider,
             request_id=str(getattr(msg, "id", "") or ""),
+            truncated=stop_reason == "max_tokens",
         )

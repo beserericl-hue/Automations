@@ -1,4 +1,5 @@
 import { useState, useMemo } from 'react';
+import { chapterRowProps, useRestoreChapterScroll } from '../../lib/last-chapter';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { supabase } from '../../config/supabase';
@@ -136,6 +137,9 @@ export default function ContentLibrary() {
     const start = (currentPage - 1) * pageSize;
     return filtered.slice(start, start + pageSize);
   }, [filtered, currentPage, pageSize]);
+
+  // Back from a chapter returns to that chapter's row, not to the top of the list.
+  useRestoreChapterScroll(paginatedItems.length > 0);
 
 
   // Bulk actions
@@ -422,6 +426,7 @@ export default function ContentLibrary() {
               {paginatedItems.map((item) => (
                 <tr
                   key={item.id}
+                  {...chapterRowProps(item.id)}
                   className={`hover:bg-gray-50 dark:hover:bg-gray-800 cursor-pointer transition-colors ${
                     selectedIds.has(item.id) ? 'bg-brand-50/50 dark:bg-brand-950/30' : ''
                   }`}
