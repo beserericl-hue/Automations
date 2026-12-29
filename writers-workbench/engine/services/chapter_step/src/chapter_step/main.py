@@ -14,6 +14,7 @@ import hashlib
 import json
 import re
 import unicodedata
+from difflib import SequenceMatcher
 from typing import Any, NamedTuple
 from uuid import UUID, uuid4
 
@@ -6839,6 +6840,12 @@ async def _op_sync_canon(payload: dict) -> dict:
     return {"ok": True, "proposal": proposal}
 
 
+def _barely_changed(before: str, after: str) -> bool:
+    """The same words, give or take a word in twenty. Spacing and punctuation alone are not a rewrite."""
+    a, b = (re.findall(r"\w+", t.lower()) for t in (before, after))
+    return a == b or (len(a) >= 20 and SequenceMatcher(None, a, b, autojunk=False).ratio() > 0.95)
+
+
 async def _op_suggest_passage_fix(payload: dict) -> dict:
     """Write a replacement for ONE quoted passage that answers ONE review finding.
 
@@ -6885,7 +6892,9 @@ async def _op_suggest_passage_fix(payload: dict) -> dict:
         "problem named: for a pacing problem, bring the turn forward and cut the lingering; for a flat paragraph, "
         "put a character in contact with the thing described (an action, a choice, a reaction) instead of "
         "describing it from outside; for unclear prose, say it plainly. Keep it close to the original length "
-        "(between 60% and 150% of its words). It must join the text before and after it without a seam. No em "
+        "(between 60% and 150% of its words). Keep a blank line between paragraphs, and give each speaker a "
+        "paragraph of their own as the passage does. The change must be real: a passage handed back with a word "
+        "or two moved answers nothing. It must join the text before and after it without a seam. No em "
         'dashes. No new characters, places or objects. Reply with strict JSON {"text": the rewritten passage}.'
     )
     prompt = (
@@ -6922,8 +6931,13 @@ async def _op_suggest_passage_fix(payload: dict) -> dict:
             reason = f"the model's answer could not be read ({str(exc)[:80]})"
             continue
         text = _strip_em_dashes(out.text.strip())
-        if not text or text == passage:
-            reason = "it came back unchanged"
+        if not text or _barely_changed(passage, text):
+            reason = "it came back almost unchanged, so the problem is still there"
+            continue
+        # Dialogue run together into one block is damage, however good the sentences are.
+        paragraphs = len(re.split(r"\n\s*\n", passage))
+        if paragraphs > 1 and len(re.split(r"\n\s*\n", text)) < (paragraphs + 1) // 2:
+            reason = f"it ran {paragraphs} paragraphs together; keep the paragraphs, one speaker to each"
             continue
         ratio = len(text.split()) / max(1, words)
         if not PASSAGE_FIX_MIN_RATIO <= ratio <= PASSAGE_FIX_MAX_RATIO:

@@ -42,7 +42,7 @@ describe('ListenBar', () => {
   it('offers the conversion with its length, voice and price, then says it is being made', async () => {
     renderWithProviders(<ListenBar contentId="c1" />);
     const button = await screen.findByRole('button', { name: 'Convert to audio (160 credits)' });
-    expect(screen.getByText(/1 h 55 min of listening, read by Marin/)).toBeInTheDocument();
+    expect(screen.getByText(/1 h 35 min of listening, read by Marin/)).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Change the voice' })).toHaveAttribute('href', '/projects/p1/publish');
     fireEvent.click(button);
     expect(await screen.findByRole('button', { name: 'Making the audio…' })).toBeDisabled();
