@@ -570,11 +570,11 @@ describe('listening marks as review findings', () => {
   const PASSAGE = 'The rain went on and the men went on talking about the rain.';
   const mark = { id: 'm1', at_s: 3725.4, quote: PASSAGE, note: 'weather again', replacements: ['The rain stopped the talk.'], dismissed_at: null };
 
-  it('are pinned to the passage with the note, the time and the offered wording', async () => {
+  it('are pinned to the passage with the note and the offered wording', async () => {
     const { buildListenAnnotations } = await import('../routes/content-actions.js');
     const [a] = buildListenAnnotations([mark], 3, `<p>Before.</p><p>The rain went <em>on</em> and the men went on talking about the rain.</p>`);
     expect(a).toMatchObject({
-      id: 'listening:m1', source: 'listening', message: 'Your attention drifted at 1:02:05: weather again',
+      id: 'listening:m1', source: 'listening', message: 'Your attention drifted here: weather again',
       evidence_quote: PASSAGE, dismissed: false, alternatives: ['The rain stopped the talk.'],
       suggestion: { action: 'replace', target_text: PASSAGE, replacement_text: 'The rain stopped the talk.' },
     });

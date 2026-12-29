@@ -502,7 +502,7 @@ function AnnotationRow({
               role={canReveal ? 'button' : undefined}
               tabIndex={canReveal ? 0 : undefined}
               title={canReveal ? 'Show this passage in the manuscript' : undefined}
-              className={`mt-2 border-l-2 pl-3 text-xs italic text-gray-600 dark:text-gray-400 ${
+              className={`mt-2 whitespace-pre-line border-l-2 pl-3 text-xs italic text-gray-600 dark:text-gray-400 ${
                 canReveal
                   ? 'cursor-pointer rounded-r border-brand-400 hover:bg-brand-50/60 focus:outline-none focus:ring-1 focus:ring-brand-500 dark:border-brand-600 dark:hover:bg-brand-950/30'
                   : 'border-gray-300 dark:border-gray-600'
@@ -559,7 +559,7 @@ function AnnotationRow({
                   ))}
                 </div>
               )}
-              Suggested replacement: <span className="font-mono">{suggested}</span>
+              Suggested replacement: <span className="whitespace-pre-line font-mono">{suggested}</span>
               {typeof annotation.suggestion.delta_chars === 'number' && annotation.suggestion.delta_chars !== 0 && (
                 // Say what accepting costs. Every automated repair this engine tried failed by
                 // silently removing prose — whole-chapter rewrites came back at 48-80% of the

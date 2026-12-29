@@ -362,12 +362,6 @@ async function loadListenMarks(userId: string, contentId: string): Promise<Liste
   }
 }
 
-function clock(seconds: number): string {
-  const s = Math.max(0, Math.floor(seconds));
-  const [h, m, x] = [Math.floor(s / 3600), Math.floor((s % 3600) / 60), s % 60];
-  return `${h ? `${h}:${String(m).padStart(2, '0')}` : m}:${String(x).padStart(2, '0')}`;
-}
-
 /**
  * The marks as review findings. Built through the craft builder, so a mark is pinned, called answered
  * once its passage is rewritten, and offered replacements exactly as a Q/A finding is.
@@ -389,7 +383,7 @@ export function buildListenAnnotations(marks: ListenMark[], chapterNumber: numbe
       id: `${LISTENING_ID}${m.id}`,
       source: 'listening' as const,
       severity: 'medium' as const,
-      message: `Your attention drifted at ${clock(Number(m.at_s))}${note ? `: ${note}` : ''}`,
+      message: `Your attention drifted here${note ? `: ${note}` : ''}`,
       evidence_context: null,
       dismissed: Boolean(m.dismissed_at),
     }));
@@ -880,7 +874,8 @@ contentActionsRouter.post(
       const raw = annotation.raw as Record<string, unknown>;
       const result = await callEngineWriteToolSync<{ ok?: boolean; text?: string; reason?: string; new_names?: string[] }>('chapter', {
         op: 'suggest-passage-fix',
-        passage: flatQuote,
+        // Paragraph by paragraph: run together, a page of dialogue comes back as one block of speech.
+        passage: quote.split(/\n\s*\n/).map(plainText).filter(Boolean).join('\n\n'),
         problem: String(raw.problem ?? annotation.message),
         fix: String(raw.fix ?? ''),
         // "Suggest another": the wordings already offered, so the next one takes a different approach.
