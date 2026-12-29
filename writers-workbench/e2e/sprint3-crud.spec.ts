@@ -195,7 +195,7 @@ test.describe('S3-4: Research Detail Page', () => {
     await page.getByRole('button', { name: 'Cancel', exact: true }).click();
   });
 
-  test('research detail page has an editor area', async ({ page }) => {
+  test('research detail page shows formatted text, with the editor behind Edit', async ({ page }) => {
     await page.goto('/research');
     await page.waitForTimeout(2000);
     const firstRow = page.locator('tbody tr').first();
@@ -204,9 +204,11 @@ test.describe('S3-4: Research Detail Page', () => {
     await page.waitForURL(/\/research\//);
     await page.waitForTimeout(2000);
 
-    // TipTap editor should be present (has prose class)
-    const editor = page.locator('.ProseMirror, .tiptap, [class*="prose"]');
-    await expect(editor.first()).toBeVisible();
+    await expect(page.getByTestId('formatted-report')).toBeVisible();
+    await page.getByRole('button', { name: 'Edit', exact: true }).click();
+    await expect(page.locator('.ProseMirror')).toBeVisible();
+    await page.getByRole('button', { name: 'Done', exact: true }).click();
+    await expect(page.getByTestId('formatted-report')).toBeVisible();
   });
 
   test('research detail shows genre and status metadata', async ({ page }) => {

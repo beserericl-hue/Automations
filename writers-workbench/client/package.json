@@ -19,6 +19,7 @@
     "@tiptap/extension-character-count": "^3.22.3",
     "@tiptap/extension-link": "^3.22.3",
     "@tiptap/extension-placeholder": "^3.22.3",
+    "@tiptap/extension-table": "^3.22.3",
     "@tiptap/pm": "^3.22.3",
     "@tiptap/react": "^3.22.3",
     "@tiptap/starter-kit": "^3.22.3",
@@ -27,7 +28,8 @@
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "react-markdown": "^9.0.3",
-    "react-router-dom": "^6.30.0"
+    "react-router-dom": "^6.30.0",
+    "turndown": "^7.2.5"
   },
   "devDependencies": {
     "@playwright/test": "^1.59.1",
@@ -37,6 +39,7 @@
     "@types/dompurify": "^3.0.5",
     "@types/react": "^18.3.18",
     "@types/react-dom": "^18.3.5",
+    "@types/turndown": "^5.0.6",
     "@vitejs/plugin-react": "^4.4.1",
     "autoprefixer": "^10.4.21",
     "jsdom": "^29.0.2",
