@@ -104,7 +104,10 @@ export default function ResearchDetail() {
   // The editor works in HTML; reports are stored as Markdown.
   const { mutate: save } = saveMutation;
   // The editor reports a change of its own when it opens (it adds an empty last line), so only a text
-  // that differs from the stored one is saved: opening a report must not rewrite it.
+  // that differs from the one it opened with is saved: opening a report must not rewrite it.
+  const handleReady = useCallback((html: string) => {
+    lastSaved.current = htmlToMarkdown(html);
+  }, []);
   const handleSave = useCallback(
     (html: string) => {
       const markdown = htmlToMarkdown(html);
@@ -160,9 +163,7 @@ export default function ResearchDetail() {
           <button
             onClick={() => {
               if (editing === null) {
-                const html = reportToEditorHtml(report.content);
-                lastSaved.current = htmlToMarkdown(html);
-                setEditing(html);
+                setEditing(reportToEditorHtml(report.content));
               } else {
                 editorRef.current?.flush();
                 setEditing(null);
@@ -187,7 +188,7 @@ export default function ResearchDetail() {
         </div>
       ) : (
         <div className="flex-1 min-h-0">
-          <RichTextEditor ref={editorRef} content={editing} onChange={handleSave} storage="markdown" />
+          <RichTextEditor ref={editorRef} content={editing} onChange={handleSave} onReady={handleReady} storage="markdown" />
         </div>
       )}
 

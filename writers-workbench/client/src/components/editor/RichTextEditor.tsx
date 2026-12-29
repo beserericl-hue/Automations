@@ -29,6 +29,8 @@ interface RichTextEditorProps {
    * block is not offered, because Markdown has no way to store its fonts and spacing.
    */
   storage?: 'html' | 'markdown';
+  /** The document as the editor itself writes it, once, on opening: what an unchanged text looks like. */
+  onReady?: (html: string) => void;
 }
 
 /** What a review panel can ask the editor to do: show me this passage. */
@@ -47,7 +49,7 @@ export interface RichTextEditorHandle {
 }
 
 const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorProps>(function RichTextEditor(
-  { content, onChange, editable = true, placeholder = 'Start writing...', storage = 'html' },
+  { content, onChange, editable = true, placeholder = 'Start writing...', storage = 'html', onReady },
   ref,
 ) {
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -80,6 +82,7 @@ const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorProps>(fun
     content,
     editable,
     onCreate: ({ editor }) => {
+      onReady?.(editor.getHTML());
       // Count words once on load
       const text = editor.getText();
       setWordCount(text.split(/\s+/).filter(Boolean).length);
