@@ -19,6 +19,10 @@ export const LOOK_BACK_S = 12;
 const LOOK_AHEAD_S = 1;
 const MAX_WORDS = 130;
 const MIN_WORDS = 8;
+/** A passage is widened to whole paragraphs unless that makes it longer than this. */
+const MAX_WHOLE_WORDS = 220;
+/** ...or, for one long speech that would otherwise be cut open, than a suggested rewrite can take. */
+const MAX_SPEECH_WORDS = 600;
 
 /** The pause after a sentence and after a paragraph, as a number of characters of speech. */
 const SENTENCE_PAUSE = 8;
@@ -105,7 +109,14 @@ export function passageAt(timeline: TimelineEntry[], at: number): string | null 
     if (first > 0) first -= 1;
     else last += 1;
   }
-  return text();
+  // Whole paragraphs where they are not too long. A mark that starts halfway through a speech reads
+  // oddly, and a rewrite of it opens a second quotation mark inside the first.
+  const from = entry.text.lastIndexOf('\n\n', sentences[first].from);
+  const to = entry.text.indexOf('\n\n', sentences[last].to);
+  const whole = entry.text.slice(from < 0 ? 0 : from + 2, to < 0 ? undefined : to).trim();
+  const part = text();
+  const cutsSpeech = (part.match(/"/g) ?? []).length % 2 === 1 || (part.match(/“/g) ?? []).length !== (part.match(/”/g) ?? []).length;
+  return wordsIn(whole) <= (cutsSpeech ? MAX_SPEECH_WORDS : MAX_WHOLE_WORDS) ? whole : part;
 }
 
 const flat = (s: string): string => s.replace(/\s+/g, ' ').trim();
