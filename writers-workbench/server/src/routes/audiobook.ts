@@ -11,6 +11,15 @@
  *   POST /api/audiobook/project/:id/sample             cut the retail sample from the first chapter
  *   POST /api/audiobook/project/:id/cover              (re)make the square cover from the book cover
  *
+ * Listening on the chapter's own page (migration 063). It is the SAME recording the audiobook uses, so
+ * a chapter heard while drafting is not narrated, or paid for, a second time when the book is built:
+ *
+ *   GET    /api/audiobook/chapter/:contentId           the chapter's recording and its listening marks
+ *   POST   /api/audiobook/chapter/:contentId/build     narrate this chapter (nothing if it is current)
+ *   POST   /api/audiobook/chapter/:contentId/marks     "my attention drifted here", at a time
+ *   PATCH  /api/audiobook/chapter/:contentId/marks/:m  the author's note on a mark
+ *   DELETE /api/audiobook/chapter/:contentId/marks/:m  a mark made by mistake
+ *
  * Every route resolves the project as the caller's own first (404 otherwise). A recording is an
  * `audiobook_chapters_v2` row the engine job fills in: the screen polls this GET, which reports a
  * recording whose job stopped answering as interrupted instead of building forever.
@@ -22,14 +31,16 @@ import { validateBody } from '../middleware/validate.js';
 import { requireAuth } from '../middleware/auth.js';
 import { getSupabaseAdmin } from '../services/supabase-admin.js';
 import { callEngineWriteTool, callEngineWriteToolSync } from '../lib/engine-hub.js';
-import { loadBookSource } from '../lib/book-source.js';
+import { loadBookSource, type BookSource } from '../lib/book-source.js';
 import { downloadCover, findCover } from '../lib/book-cover.js';
-import { chargeable, refuseIfInsufficient } from '../lib/credit-charge.js';
+import { chargeable, creditsExempt, refuseIfInsufficient } from '../lib/credit-charge.js';
 import { userSecret } from './integrations.js';
 import { rateKey } from '../lib/rate-key.js';
 import { getCreditCost } from '../services/credit-costs.js';
 import { deductCredits } from '../services/credits.js';
 import { logger } from '../lib/logger.js';
+import { cleanTimeline, passageAt, roughTimeline, timeOfPassage, type TimelineEntry } from '../lib/listening.js';
+import { plainText } from '../lib/plain-text.js';
 import {
   BUCKET,
   CREDIT_WORDS,
@@ -566,10 +577,26 @@ audiobookRouter.post('/project/:projectId/build', validateBody(BuildBody), async
   const source = await ownedSource(req, res, pid(req));
   if (!source) return;
   const body = req.body as z.infer<typeof BuildBody>;
+  await startBuild(req, res, source, pid(req), body.volume, { itemIds: body.item_ids });
+});
+
+/**
+ * Queue the narration of a book's recordings and charge for what was started; answers the request.
+ * By default everything missing, changed or failed; `itemIds` narrows it to those rows and rebuilds
+ * them even when nothing changed; `chapter` to one chapter of the manuscript, only if it needs it.
+ */
+async function startBuild(
+  req: Request,
+  res: Response,
+  source: BookSource,
+  projectId: string,
+  volume: number,
+  only: { itemIds?: string[]; chapter?: number },
+): Promise<unknown> {
   const userId = req.userId!;
-  const book = (await resolvedBook(userId, await ensureBook(userId, pid(req), body.volume)))!;
+  const book = (await resolvedBook(userId, await ensureBook(userId, projectId, volume)))!;
   const settings = settingsOf(book);
-  const plan = planAudiobook(source, body.volume, settings);
+  const plan = planAudiobook(source, volume, settings);
   if (!plan) return bad(res, 422, 'NO_CHAPTERS', 'This book has no chapter text to narrate yet.');
 
   const sb = getSupabaseAdmin();
@@ -578,10 +605,11 @@ audiobookRouter.post('/project/:projectId/build', validateBody(BuildBody), async
   const rows = (existingRows ?? []) as unknown as ItemRow[];
   const now = Date.now();
 
-  const picked = body.item_ids?.length ? new Set(body.item_ids) : null;
+  const picked = only.itemIds?.length ? new Set(only.itemIds) : null;
   const todo: { item: PlannedItem; ordinal: number; hash: string }[] = [];
   let skippedBusy = 0;
   plan.items.forEach((item, ordinal) => {
+    if (only.chapter !== undefined && (item.kind !== 'chapter' || item.chapter_number !== only.chapter)) return;
     const row = rows.find((r) => r.kind === item.kind && Number(r.chapter_number) === item.chapter_number);
     const hash = hashItem(item, settings);
     if (picked && (!row || !picked.has(row.id))) return;
@@ -604,7 +632,9 @@ audiobookRouter.post('/project/:projectId/build', validateBody(BuildBody), async
   if (refuseIfInsufficient(req, res, cost)) return;
 
   // Square cover first (cheap, and the screen shows it), never a reason not to narrate.
-  await makeCover(req, book.id, body.volume).catch((err) => logger.warn({ err }, 'audiobook: cover not made'));
+  if (only.chapter === undefined) {
+    await makeCover(req, projectId, book.id, volume).catch((err) => logger.warn({ err }, 'audiobook: cover not made'));
+  }
 
   let queued = 0;
   let queuedUnits = 0;
@@ -625,6 +655,7 @@ audiobookRouter.post('/project/:projectId/build', validateBody(BuildBody), async
           status: 'queued',
           error: null,
           chars: 0,
+          timeline: null,
           updated_at: new Date().toISOString(),
         },
         { onConflict: 'audiobook_id,kind,chapter_number' },
@@ -643,8 +674,200 @@ audiobookRouter.post('/project/:projectId/build', validateBody(BuildBody), async
 
   // Charged for what was actually started: a recording the engine could not take costs nothing.
   const charged = chargeable(req) && queuedUnits > 0 ? queuedUnits * unitCost : 0;
-  if (charged > 0) await deductCredits(userId, charged, `audiobook.narrate:${pid(req)}`);
-  res.status(202).json({ success: true, data: { queued, skipped_in_progress: skippedBusy, credits_charged: charged } });
+  if (charged > 0) await deductCredits(userId, charged, `audiobook.narrate:${projectId}`);
+  return res.status(202).json({ success: true, data: { queued, skipped_in_progress: skippedBusy, credits_charged: charged } });
+}
+
+// ---------------------------------------------------------------------------- listening to one chapter
+
+const MARKS = 'chapter_listen_marks_v2';
+/** A long chapter runs two hours and gets paused for lunch; an hour's link would die mid-sentence. */
+const LISTEN_URL_SECONDS = 12 * 3600;
+const MAX_NOTE = 2000;
+
+interface MarkRow {
+  id: string;
+  at_s: number;
+  quote: string;
+  note: string;
+  dismissed_at: string | null;
+  created_at: string;
+}
+const MARK_COLUMNS = 'id, at_s, quote, note, dismissed_at, created_at';
+
+const MarkBody = z.object({ at_s: z.number().min(0).max(100_000), note: z.string().max(MAX_NOTE).optional() });
+const NoteBody = z.object({ note: z.string().max(MAX_NOTE) });
+
+/** The caller's chapter with its place in its book, or null after answering why not. */
+async function ownedChapter(req: Request, res: Response) {
+  const contentId = String(req.params.contentId);
+  if (!UUID.safeParse(contentId).success) {
+    bad(res, 404, 'NOT_FOUND', 'Chapter not found');
+    return null;
+  }
+  const { data } = await getSupabaseAdmin()
+    .from('published_content_v2')
+    .select('id, project_id, chapter_number, content_type, content_text')
+    .eq('id', contentId)
+    .eq('user_id', req.userId!)
+    .is('deleted_at', null)
+    .maybeSingle();
+  if (!data) {
+    bad(res, 404, 'NOT_FOUND', 'Chapter not found');
+    return null;
+  }
+  if (data.content_type !== 'chapter' || !data.project_id || data.chapter_number == null) {
+    bad(res, 422, 'NOT_A_CHAPTER', 'Only a numbered chapter of a project can be converted to audio.');
+    return null;
+  }
+  const projectId = String(data.project_id);
+  const source = await ownedSource(req, res, projectId);
+  if (!source) return null;
+  const number = Number(data.chapter_number);
+  // Which book of the project it is in (1 unless the project is split into a series).
+  const last = Math.max(1, ...(source.volumes ?? []).map((v) => v.index));
+  for (let volume = 1; volume <= last; volume += 1) {
+    const item = planAudiobook(source, volume, normalizeSettings(null))?.items.find((i) => i.kind === 'chapter' && i.chapter_number === number);
+    if (item) return { contentId, projectId, source, volume, number, item, text: String(data.content_text ?? '') };
+  }
+  bad(res, 422, 'NO_CHAPTERS', 'This chapter has no text to read yet.');
+  return null;
+}
+
+/** The chapter's recording row, and when its words are heard. `rough` when that had to be estimated. */
+async function chapterRecording(bookId: string | undefined, number: number) {
+  if (!bookId) return null;
+  const { data, error } = await getSupabaseAdmin()
+    .from('audiobook_chapters_v2')
+    .select(`${ITEM_COLUMNS}, timeline, source_text`)
+    .eq('audiobook_id', bookId)
+    .eq('kind', 'chapter')
+    .eq('chapter_number', number)
+    .maybeSingle();
+  if (error) throw new Error(error.message);
+  if (!data) return null;
+  const row = data as unknown as ItemRow & { timeline: unknown; source_text: string };
+  const exact = cleanTimeline(row.timeline);
+  const timeline: TimelineEntry[] = exact ?? roughTimeline(String(row.source_text ?? ''), Number(row.duration_s ?? 0)) ?? [];
+  return { row, timeline, rough: !exact };
+}
+
+function markOut(m: MarkRow, timeline: TimelineEntry[], chapterWords: string) {
+  return {
+    id: m.id,
+    // Where the passage is in the recording there is now, which may not be the one it was marked in.
+    at_s: timeOfPassage(timeline, m.quote) ?? Number(m.at_s),
+    quote: m.quote,
+    note: m.note,
+    state: m.dismissed_at ? 'kept' : chapterWords.includes(plainText(m.quote)) ? 'open' : 'rewritten',
+    created_at: m.created_at,
+  };
+}
+
+audiobookRouter.get('/chapter/:contentId', async (req: Request, res: Response) => {
+  const ch = await ownedChapter(req, res);
+  if (!ch) return;
+  try {
+    const sb = getSupabaseAdmin();
+    const book = await findBook(req.userId!, ch.projectId, ch.volume);
+    const settings = settingsOf(book);
+    const rec = await chapterRecording(book?.id, ch.number);
+    const eff = rec ? effectiveStatus(rec.row) : null;
+    let url: string | null = null;
+    if (rec && eff?.status === 'ready' && rec.row.storage_path) {
+      const { data } = await sb.storage.from(BUCKET).createSignedUrl(rec.row.storage_path, LISTEN_URL_SECONDS);
+      url = data?.signedUrl ?? null;
+    }
+    const { data: marks, error } = await sb.from(MARKS).select(MARK_COLUMNS).eq('content_id', ch.contentId).eq('user_id', req.userId!).order('at_s');
+    if (error) throw new Error(error.message);
+    const free = settings.provider === 'elevenlabs' || creditsExempt(req);
+    const chapterWords = plainText(ch.text);
+    res.json({
+      success: true,
+      data: {
+        project_id: ch.projectId,
+        status: eff?.status ?? 'none',
+        error: eff?.error ?? null,
+        stale: Boolean(rec && eff?.status === 'ready' && rec.row.text_hash !== hashItem(ch.item, settings)),
+        rough: rec?.rough ?? false,
+        url,
+        built_at: rec?.row.built_at ?? null,
+        duration_s: rec?.row.duration_s != null ? Number(rec.row.duration_s) : null,
+        words: ch.item.words,
+        voice:
+          settings.provider === 'elevenlabs'
+            ? settings.narrator_name || 'your ElevenLabs voice'
+            : (VOICES.find((v) => v.id === settings.voice)?.label ?? settings.voice),
+        credits: free ? 0 : narrationUnits([ch.item]) * (await getCreditCost('audiobook_narration')),
+        marks: ((marks ?? []) as unknown as MarkRow[]).map((m) => markOut(m, rec?.timeline ?? [], chapterWords)),
+      },
+    });
+  } catch (err) {
+    logger.error({ err, contentId: ch.contentId }, 'audiobook: chapter recording unreadable');
+    bad(res, 500, 'DB_ERROR', 'Could not read this chapter’s audio.');
+  }
+});
+
+audiobookRouter.post('/chapter/:contentId/build', async (req: Request, res: Response) => {
+  const ch = await ownedChapter(req, res);
+  if (!ch) return;
+  await startBuild(req, res, ch.source, ch.projectId, ch.volume, { chapter: ch.number });
+});
+
+audiobookRouter.post('/chapter/:contentId/marks', validateBody(MarkBody), async (req: Request, res: Response) => {
+  const ch = await ownedChapter(req, res);
+  if (!ch) return;
+  const body = req.body as z.infer<typeof MarkBody>;
+  try {
+    const book = await findBook(req.userId!, ch.projectId, ch.volume);
+    const rec = await chapterRecording(book?.id, ch.number);
+    const quote = rec?.row.status === 'ready' ? passageAt(rec.timeline, body.at_s) : null;
+    if (!rec || !quote) return bad(res, 422, 'NOT_RECORDED', 'Convert the chapter to audio first.');
+    const { data, error } = await getSupabaseAdmin()
+      .from(MARKS)
+      .insert({ user_id: req.userId!, content_id: ch.contentId, at_s: Math.round(body.at_s * 100) / 100, quote, note: (body.note ?? '').trim() })
+      .select(MARK_COLUMNS)
+      .single();
+    if (error || !data) throw new Error(error?.message ?? 'mark not saved');
+    return res.status(201).json({ success: true, data: markOut(data as unknown as MarkRow, rec.timeline, plainText(ch.text)) });
+  } catch (err) {
+    logger.error({ err, contentId: ch.contentId }, 'audiobook: mark not saved');
+    return bad(res, 500, 'MARK_NOT_SAVED', 'Could not save that mark. Try again.');
+  }
+});
+
+/** One mark of the caller's, on this chapter. Answers 404 and returns false when there is none. */
+async function changeMark(req: Request, res: Response, change: (q: string, content: string) => PromiseLike<{ data: unknown; error: { message: string } | null }>): Promise<boolean> {
+  const [mark, content] = [String(req.params.markId), String(req.params.contentId)];
+  if (!UUID.safeParse(mark).success || !UUID.safeParse(content).success) {
+    bad(res, 404, 'NOT_FOUND', 'Mark not found');
+    return false;
+  }
+  const { data, error } = await change(mark, content);
+  if (error) {
+    bad(res, 500, 'DB_ERROR', error.message);
+    return false;
+  }
+  if (!Array.isArray(data) || !data.length) {
+    bad(res, 404, 'NOT_FOUND', 'Mark not found');
+    return false;
+  }
+  return true;
+}
+
+audiobookRouter.patch('/chapter/:contentId/marks/:markId', validateBody(NoteBody), async (req: Request, res: Response) => {
+  const note = (req.body as z.infer<typeof NoteBody>).note.trim();
+  const ok = await changeMark(req, res, (mark, content) =>
+    getSupabaseAdmin().from(MARKS).update({ note, updated_at: new Date().toISOString() }).eq('id', mark).eq('content_id', content).eq('user_id', req.userId!).select('id'),
+  );
+  if (ok) res.json({ success: true, data: { note } });
+});
+
+audiobookRouter.delete('/chapter/:contentId/marks/:markId', async (req: Request, res: Response) => {
+  const ok = await changeMark(req, res, (mark, content) =>
+    getSupabaseAdmin().from(MARKS).delete().eq('id', mark).eq('content_id', content).eq('user_id', req.userId!).select('id'),
+  );
+  if (ok) res.json({ success: true, data: { removed: true } });
 });
 
 /** Names that appear often in the chapters and are not in the guide yet — where mispronunciations hide. */
@@ -770,9 +993,9 @@ audiobookRouter.post('/project/:projectId/sample', validateBody(VolumeBody), asy
 });
 
 /** Make the square cover from the book's chosen cover and store it. Returns false when there is no cover. */
-async function makeCover(req: Request, bookId: string, volume: number): Promise<boolean> {
+async function makeCover(req: Request, projectId: string, bookId: string, volume: number): Promise<boolean> {
   const sb = getSupabaseAdmin();
-  const row = await findCover(sb, pid(req), await outlineOf(req.userId!, pid(req)), volume);
+  const row = await findCover(sb, projectId, await outlineOf(req.userId!, projectId), volume);
   const art = await downloadCover(sb, row);
   if (!art?.length) return false;
   const jpeg = await squareCover(art);
@@ -787,7 +1010,7 @@ audiobookRouter.post('/project/:projectId/cover', validateBody(VolumeBody), asyn
   const { volume } = req.body as z.infer<typeof VolumeBody>;
   const book = await ensureBook(req.userId!, pid(req), volume);
   try {
-    if (!(await makeCover(req, book.id, volume))) {
+    if (!(await makeCover(req, pid(req), book.id, volume))) {
       return bad(res, 422, 'NO_COVER_ART', 'Choose cover art for the project first — the audiobook cover is made from it.');
     }
   } catch (err) {

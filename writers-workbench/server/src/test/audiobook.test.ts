@@ -65,6 +65,7 @@ vi.mock('../services/supabase-admin.js', () => {
   const from = (table: string) => {
     const filters: Array<(r: Row) => boolean> = [];
     let patch: Row | null = null;
+    let removing = false;
     let order: string | null = null;
     let lim = Infinity;
     let pending: Row | null = null;
@@ -87,10 +88,13 @@ vi.mock('../services/supabase-admin.js', () => {
         return q;
       },
       update: (p: Row) => ((patch = p), q),
+      is: (c: string, v: unknown) => (filters.push((r) => (r[c] ?? null) === v), q),
+      delete: () => ((removing = true), q),
       maybeSingle: () => Promise.resolve({ data: rows()[0] ?? null, error: null }),
       single: () => Promise.resolve({ data: inserted ?? rows()[0] ?? null, error: null }),
       then: (resolve: (v: unknown) => void) => {
-        if (patch) { for (const r of rows()) Object.assign(r, patch); return resolve({ error: null }); }
+        if (patch) { const hit = rows(); for (const r of hit) Object.assign(r, patch); return resolve({ data: hit, error: null }); }
+        if (removing) { const hit = rows(); db[table] = db[table].filter((r) => !hit.includes(r)); return resolve({ data: hit, error: null }); }
         void pending;
         resolve({ data: rows(), error: null });
       },
@@ -778,6 +782,94 @@ describe('the single-file audiobook (.m4b) for a player that imports from a link
       owner = 'u2';
       expect((await call(base, 'POST', `/project/${PROJECT}/export`, { volume: 1 })).status).toBe(404);
       expect((await call(base, 'POST', `/project/${PROJECT}/export/link`, { volume: 1 })).status).toBe(404);
+    });
+  });
+});
+
+describe('listening to one chapter on its own page', () => {
+  const CH = '22222222-2222-4222-8222-222222222222';
+  const at = (p = '') => `/chapter/${CH}${p}`;
+  const TEXT = Array.from({ length: 40 }, (_, i) => `Sentence number ${i + 1} of the chapter is read out at an even pace.`).join(' ');
+  beforeEach(() => {
+    chapters[1].content_text = TEXT;
+    db.published_content_v2 = [{ id: CH, user_id: 'u1', project_id: PROJECT, chapter_number: 2, content_type: 'chapter', content_text: TEXT, deleted_at: null }];
+  });
+  const recorded = () => finish('chapter', 2, { built_at: '2026-12-29T10:00:00Z', duration_s: 206, timeline: [{ s: 3, e: 203, text: TEXT }] });
+
+  it('narrates that chapter only, charges for it once, and the audiobook then counts it as made', async () => {
+    await withServer(async (base) => {
+      const before = await call(base, 'GET', at());
+      expect(before.data).toMatchObject({ status: 'none', url: null, credits: 8, voice: 'Marin', project_id: PROJECT, marks: [] });
+      expect(await call(base, 'POST', at('/build'))).toMatchObject({ status: 202, data: { queued: 1, credits_charged: 8 } });
+      expect(engineJobs.filter((j) => j.op === 'audiobook-chapter')).toHaveLength(1);
+      expect(db.audiobook_chapters_v2.map((r) => [r.kind, r.chapter_number])).toEqual([['chapter', 2]]);
+      expect((await call(base, 'GET', at())).data.status).toBe('queued');
+      recorded();
+      const ready = (await call(base, 'GET', at())).data;
+      expect(ready).toMatchObject({ status: 'ready', stale: false, rough: false, duration_s: 206 });
+      expect(ready.url).toContain('/sign/');
+      // A long chapter outlasts the hour the Publish page's links are good for.
+      expect(signed[signed.length - 1].seconds).toBe(12 * 3600);
+      // Asked again: nothing to do, nothing to pay. And the book's own list has it.
+      expect(await call(base, 'POST', at('/build'))).toMatchObject({ status: 200, data: { queued: 0, credits_charged: 0 } });
+      expect((await get(base)).data.items.find((i: Row) => i.chapter_number === 2).status).toBe('ready');
+      expect(deductions).toHaveLength(1);
+    });
+  });
+
+  it('says when the chapter has changed since it was recorded, and records it again on request', async () => {
+    await withServer(async (base) => {
+      await call(base, 'POST', at('/build'));
+      recorded();
+      chapters[1].content_text = `${TEXT} One more line.`;
+      expect((await call(base, 'GET', at())).data).toMatchObject({ status: 'ready', stale: true });
+      expect((await call(base, 'POST', at('/build'))).data.queued).toBe(1);
+    });
+  });
+
+  it('a mark is pinned to the words being read, can carry a note, and can be removed', async () => {
+    await withServer(async (base) => {
+      expect((await call(base, 'POST', at('/marks'), { at_s: 60 })).status).toBe(422);
+      await call(base, 'POST', at('/build'));
+      recorded();
+      const made = await call(base, 'POST', at('/marks'), { at_s: 103 });
+      expect(made.status).toBe(201);
+      expect(TEXT).toContain(made.data.quote);
+      expect(made.data.quote).toContain('Sentence number 20 ');
+      expect(made.data.state).toBe('open');
+      // ids in this in-memory table are not uuids, which the route insists on
+      const id = '33333333-3333-4333-8333-333333333333';
+      db.chapter_listen_marks_v2[0].id = id;
+      expect((await call(base, 'PATCH', at(`/marks/${id}`), { note: ' too much about the weather ' })).data.note).toBe('too much about the weather');
+      expect((await call(base, 'GET', at())).data.marks).toMatchObject([{ id, note: 'too much about the weather', state: 'open' }]);
+      // The passage rewritten: the mark is answered.
+      db.published_content_v2[0].content_text = TEXT.replace('Sentence number 20 ', 'Line twenty ');
+      expect((await call(base, 'GET', at())).data.marks[0].state).toBe('rewritten');
+      owner = 'u2';
+      expect((await call(base, 'DELETE', at(`/marks/${id}`))).status).toBe(404);
+      owner = 'u1';
+      expect((await call(base, 'DELETE', at(`/marks/${id}`))).status).toBe(200);
+      expect(db.chapter_listen_marks_v2).toHaveLength(0);
+    });
+  });
+
+  it('another user\'s chapter is 404; something that is not a numbered chapter is refused', async () => {
+    await withServer(async (base) => {
+      owner = 'u2';
+      expect((await call(base, 'GET', at())).status).toBe(404);
+      expect((await call(base, 'POST', at('/build'))).status).toBe(404);
+      owner = 'u1';
+      db.published_content_v2[0].content_type = 'blog_post';
+      expect((await call(base, 'GET', at())).status).toBe(422);
+      expect(engineJobs).toHaveLength(0);
+    });
+  });
+
+  it('is free for an administrator, and says so', async () => {
+    role = 'admin';
+    await withServer(async (base) => {
+      expect((await call(base, 'GET', at())).data.credits).toBe(0);
+      expect((await call(base, 'POST', at('/build'))).data.credits_charged).toBe(0);
     });
   });
 });

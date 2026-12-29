@@ -20,7 +20,8 @@ import { aiTells, summarizeTells } from '../../lib/aiTells';
 // answers available were "take the model's wording" and "do nothing". The third answer — the
 // author's own words, in the exact span the finding pins — is the one that actually fixes prose.
 
-type AnnotationSource = 'genre_eval' | 'drift_scan' | 'craft_qa';
+// 'listening' is the author's own: where their attention drifted while the chapter was read aloud.
+type AnnotationSource = 'genre_eval' | 'drift_scan' | 'craft_qa' | 'listening';
 type Severity = 'high' | 'medium' | 'low' | 'info';
 
 interface UnifiedAnnotation {
@@ -50,7 +51,7 @@ interface AnnotationsResponse {
   counts: {
     total: number;
     active: number;
-    by_source: Record<AnnotationSource, number>;
+    by_source: Record<Exclude<AnnotationSource, 'listening'>, number> & { listening?: number };
   };
 }
 
@@ -69,6 +70,8 @@ interface AnnotationsPanelProps {
   onHumanize?: (text: string, passage: string) => void;
   /** Called with the new wording once a fix is applied, so the editor can mark it as it does a humanized passage. */
   onApplied?: (replacementText: string) => void;
+  /** Play the recording from a listening mark. */
+  onPlay?: (markId: string) => void;
 }
 
 // Sprint 8: routes through apiFetch so the X-Impersonate-User header is
@@ -134,7 +137,7 @@ function CanonSyncBar({ contentId, annotations, onDismiss }: {
   );
 }
 
-export default function AnnotationsPanel({ contentId, onReveal, onHumanize, onApplied }: AnnotationsPanelProps) {
+export default function AnnotationsPanel({ contentId, onReveal, onHumanize, onApplied, onPlay }: AnnotationsPanelProps) {
   const queryClient = useQueryClient();
   // Which finding the manuscript is currently showing, and how well its quote matched.
   const [shown, setShown] = useState<{ id: string; result: RevealResult } | null>(null);
@@ -160,6 +163,7 @@ export default function AnnotationsPanel({ contentId, onReveal, onHumanize, onAp
       if (replacement) onApplied?.(replacement);
       queryClient.invalidateQueries({ queryKey: ['chapter-annotations', contentId] });
       queryClient.invalidateQueries({ queryKey: ['content-detail', contentId] });
+      queryClient.invalidateQueries({ queryKey: ['chapter-audio', contentId] });
     },
   });
 
@@ -174,6 +178,7 @@ export default function AnnotationsPanel({ contentId, onReveal, onHumanize, onAp
   const dismiss = useMutation({
     mutationFn: dismissAnnotation,
     onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['chapter-audio', contentId] });
       queryClient.invalidateQueries({ queryKey: ['chapter-annotations', contentId] });
     },
   });
@@ -199,6 +204,7 @@ export default function AnnotationsPanel({ contentId, onReveal, onHumanize, onAp
   // Group by source for stable ordering: drift_scan first (concrete fixes),
   // craft_qa second (the common case — pacing and prose, with a suggested replacement),
   // genre_eval last (craft suggestions).
+  const listenAnnotations = active.filter((a) => a.source === 'listening');
   const driftAnnotations = active.filter((a) => a.source === 'drift_scan');
   const craftAnnotations = active.filter((a) => a.source === 'craft_qa');
   const genreAnnotations = active.filter((a) => a.source === 'genre_eval');
@@ -222,6 +228,7 @@ export default function AnnotationsPanel({ contentId, onReveal, onHumanize, onAp
         <span className="text-xs text-gray-500">
           drift {data.counts.by_source.drift_scan} · craft {data.counts.by_source.craft_qa} · genre{' '}
           {data.counts.by_source.genre_eval}
+          {data.counts.by_source.listening ? ` · listening ${data.counts.by_source.listening}` : ''}
         </span>
       </div>
 
@@ -236,6 +243,25 @@ export default function AnnotationsPanel({ contentId, onReveal, onHumanize, onAp
       )}
 
       <div className="divide-y divide-gray-100 dark:divide-gray-800">
+        {listenAnnotations.length > 0 && (
+          <SourceSection
+            title="Where your attention drifted"
+            description="Marked while you listened. Hear it again, then rewrite the passage or leave it alone."
+            annotations={listenAnnotations}
+            onApply={(a, replacementText) =>
+              apply.mutate({ contentId, annotationId: a.id, source: a.source, replacementText })
+            }
+            onDismiss={(a) => dismiss.mutate({ contentId, annotationId: a.id, source: a.source })}
+            applyState={apply}
+            dismissState={dismiss}
+            onSuggest={(a, another) => suggest.mutate({ contentId, annotationId: a.id, another })}
+            suggestState={suggest}
+            onReveal={onReveal ? reveal : undefined}
+            onHumanize={onHumanize}
+            onPlay={onPlay}
+            shown={shown}
+          />
+        )}
         {driftAnnotations.length > 0 && (
           <SourceSection
             title="Character drift"
@@ -335,6 +361,7 @@ function SourceSection({
   suggestState,
   onReveal,
   onHumanize,
+  onPlay,
   shown,
 }: {
   title: string;
@@ -348,6 +375,7 @@ function SourceSection({
   suggestState: { isPending: boolean; isError: boolean; error: unknown; variables?: { annotationId?: string } };
   onReveal?: (a: UnifiedAnnotation) => void;
   onHumanize?: (text: string, passage: string) => void;
+  onPlay?: (markId: string) => void;
   shown: { id: string; result: RevealResult } | null;
 }) {
   return (
@@ -367,7 +395,7 @@ function SourceSection({
             applyError={applyState.isError && applyState.variables?.annotationId === a.id ? (applyState.error as Error)?.message : undefined}
             dismissPending={dismissState.isPending && dismissState.variables?.annotationId === a.id}
             onSuggest={
-              a.source === 'craft_qa' && a.evidence_quote
+              (a.source === 'craft_qa' || a.source === 'listening') && a.evidence_quote
                 ? (another) => {
                     // Mark the passage as the rewrite is asked for, so the author sees what it is about.
                     onReveal?.(a);
@@ -379,6 +407,14 @@ function SourceSection({
             suggestError={suggestState.isError && suggestState.variables?.annotationId === a.id ? (suggestState.error as Error)?.message : undefined}
             onReveal={onReveal ? () => onReveal(a) : undefined}
             onHumanize={onHumanize}
+            onPlay={
+              onPlay && a.source === 'listening'
+                ? () => {
+                    onReveal?.(a);
+                    onPlay(a.id.replace(/^listening:/, ''));
+                  }
+                : undefined
+            }
             revealed={shown?.id === a.id ? shown.result : null}
           />
         ))}
@@ -399,6 +435,7 @@ function AnnotationRow({
   suggestError,
   onReveal,
   onHumanize,
+  onPlay,
   revealed,
 }: {
   annotation: UnifiedAnnotation;
@@ -412,6 +449,7 @@ function AnnotationRow({
   suggestError?: string;
   onReveal?: () => void;
   onHumanize?: (text: string, passage: string) => void;
+  onPlay?: () => void;
   revealed: RevealResult | null;
 }) {
   const canApply = annotation.suggestion?.action === 'replace' && !!annotation.suggestion.target_text;
@@ -481,6 +519,14 @@ function AnnotationRow({
               >
                 {revealed ? 'Show again' : 'Show in manuscript'}
               </button>
+              {onPlay && (
+                <button
+                  onClick={onPlay}
+                  className="rounded border border-amber-400 px-2 py-0.5 text-amber-800 hover:bg-amber-50 dark:border-amber-600 dark:text-amber-300 dark:hover:bg-amber-950"
+                >
+                  Play from here
+                </button>
+              )}
               {/* The three outcomes are said plainly. "Approximate" is the one that matters: the
                   chapter has been edited since the report was written, so the suggestion may be
                   answering a sentence that no longer exists. */}

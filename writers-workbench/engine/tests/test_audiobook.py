@@ -435,6 +435,25 @@ async def test_build_narrates_the_respelling_not_the_name_and_keeps_the_manuscri
     assert db.tables["audiobook_chapters_v2"][0]["source_text"] == "Siobhan opened the door."
 
 
+@needs_ffmpeg
+async def test_the_timeline_says_when_each_stretch_of_the_manuscript_is_heard(
+    monkeypatch: pytest.MonkeyPatch, narrated: list[dict[str, Any]]
+):
+    db = _db(source="Siobhan opened the door.\n\n---\n\nThe rain had *stopped*.")
+    db.tables["audiobooks_v2"][0]["pronunciations"] = [{"word": "Siobhan", "say": "Shivawn"}]
+    _use(monkeypatch, db)
+    await build.build_item("c1", OWNER)
+    row = db.tables["audiobook_chapters_v2"][0]
+    first, second = row["timeline"]
+    # The manuscript's words, not the respelling, and not the spoken title.
+    assert [first["text"], second["text"]] == ["Siobhan opened the door.", "The rain had stopped."]
+    # Room tone, the title (about 1.5 s), the pause after it, then the text; a scene break between the two.
+    chunk = first["e"] - first["s"]
+    assert first["s"] == pytest.approx(master.HEAD_ROOM_TONE_S + chunk + text.PAUSE_AFTER_TITLE, abs=0.1)
+    assert second["s"] - first["e"] == pytest.approx(text.PAUSE_SCENE_BREAK, abs=0.05)
+    assert float(row["duration_s"]) == pytest.approx(second["e"] + master.TAIL_ROOM_TONE_S, abs=0.2)
+
+
 async def test_preview_applies_the_guide(monkeypatch: pytest.MonkeyPatch):
     seen: dict[str, Any] = {}
 
