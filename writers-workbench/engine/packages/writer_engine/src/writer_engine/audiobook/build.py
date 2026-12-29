@@ -156,6 +156,15 @@ def storage_path(user_id: str, book_id: str, position: int, kind: str) -> str:
     return f"{user_id}/{book_id}/{position:03d}_{kind}.mp3"
 
 
+def timeline_of(
+    written: list[text.Segment], spans: tuple[tuple[float, float], ...], *, titled: bool
+) -> list[dict[str, Any]]:
+    """When each stretch of the chapter is heard. The spoken title is left out: it is not in the text."""
+    speech = [s.text for s in written if not s.is_pause]
+    rows = [{"s": a, "e": b, "text": t} for t, (a, b) in zip(speech, spans, strict=True)]
+    return rows[1:] if titled else rows
+
+
 async def build_item(item_id: str, user_id: str, tags: dict[str, str] | None = None) -> dict[str, Any]:
     """Build one recording. Always leaves the row ``ready`` or ``failed``; raises only ``BuildError``."""
     from writer_engine.supabase.client import get_supabase_admin
@@ -187,6 +196,7 @@ async def build_item(item_id: str, user_id: str, tags: dict[str, str] | None = N
             **{k: str(v) for k, v in (tags or {}).items()},
         }
         chars = 0
+        timeline: list[dict[str, Any]] | None = None
         model = str(book.get("model") or tts.DEFAULT_MODEL)
         if kind == "sample":
             first = await _one(
@@ -204,12 +214,14 @@ async def build_item(item_id: str, user_id: str, tags: dict[str, str] | None = N
             )
         else:
             guide = book.get("pronunciations")
-            title_line = (
-                text.apply_pronunciations(str(item.get("title") or ""), guide) if kind == "chapter" else ""
-            )
-            segs = text.segments(
-                text.apply_pronunciations(str(item.get("source_text") or ""), guide), title_line=title_line
-            )
+            title_line = str(item.get("title") or "") if kind == "chapter" else ""
+            # Cut first, respell second, so every spoken chunk still has the manuscript's own words
+            # beside it: the timeline below quotes the chapter, not the respelling.
+            written = text.segments(str(item.get("source_text") or ""), title_line=title_line)
+            segs = [
+                s if s.is_pause else text.Segment(text=text.apply_pronunciations(s.text, guide))
+                for s in written
+            ]
             chars = text.speech_chars(segs)
             if not chars:
                 raise BuildError("NO_TEXT", "there is no text to narrate")
@@ -225,6 +237,7 @@ async def build_item(item_id: str, user_id: str, tags: dict[str, str] | None = N
             )
             parts = await _narrate(segs, speak=speak, concurrency=concurrency)
             result = await master.master(parts, tags=meta)
+            timeline = timeline_of(written, result.spans, titled=bool(title_line.strip()))
             if provider == "elevenlabs":
                 # Billed to the author's own ElevenLabs plan in characters; recorded for the ledger only.
                 token_accounting.record_units(
@@ -256,6 +269,7 @@ async def build_item(item_id: str, user_id: str, tags: dict[str, str] | None = N
             "peak_db": round(result.peak_db, 2),
             "spec_ok": result.spec_ok,
             "chars": chars,
+            "timeline": timeline,
             "error": None,
             "built_at": _now(),
             "updated_at": _now(),

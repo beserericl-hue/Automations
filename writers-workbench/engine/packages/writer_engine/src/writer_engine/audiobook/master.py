@@ -21,7 +21,8 @@ import asyncio
 import re
 import shutil
 import tempfile
-from dataclasses import dataclass
+import wave
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 SAMPLE_RATE = 44100
@@ -51,6 +52,9 @@ class Mastered:
     duration_s: float
     rms_db: float
     peak_db: float
+    # (start, end) in seconds of each speech chunk in the finished file, in order. Mastering changes the
+    # level and never the speed, so a chunk's place in the joined audio is its place in the MP3.
+    spans: tuple[tuple[float, float], ...] = ()
 
     @property
     def spec_ok(self) -> bool:
@@ -93,6 +97,11 @@ async def _room_tone(dst: Path, seconds: float) -> None:
         "pcm_s16le",
         str(dst),
     )
+
+
+def _wav_seconds(path: Path) -> float:
+    with wave.open(str(path), "rb") as w:
+        return w.getnframes() / w.getframerate()
 
 
 async def _concat(paths: list[Path], dst: Path) -> None:
@@ -209,6 +218,8 @@ async def master(parts: list[bytes | float], *, tags: dict[str, str] | None = No
             return tones[seconds]
 
         files: list[Path] = [await tone(HEAD_ROOM_TONE_S)]
+        at = _wav_seconds(files[0])
+        spans: list[tuple[float, float]] = []
         n = 0
         for part in parts:
             if isinstance(part, bytes):
@@ -217,11 +228,13 @@ async def master(parts: list[bytes | float], *, tags: dict[str, str] | None = No
                 wav = work / f"chunk-{n}.wav"
                 await _to_wav(src, wav)
                 files.append(wav)
+                spans.append((round(at, 2), round(at + _wav_seconds(wav), 2)))
                 n += 1
             else:
                 files.append(await tone(round(max(0.05, part), 2)))
+            at += _wav_seconds(files[-1])
         files.append(await tone(TAIL_ROOM_TONE_S))
-        return await _finish(files, work, tags or {})
+        return replace(await _finish(files, work, tags or {}), spans=tuple(spans))
 
 
 async def sample_from(mp3: bytes, *, seconds: float = 180.0, tags: dict[str, str] | None = None) -> Mastered:

@@ -16,6 +16,8 @@ import { contentToHtml } from '../../lib/content-utils';
 import { rememberChapter } from '../../lib/last-chapter';
 import QAReportPanel from './QAReportPanel';
 import AnnotationsPanel from './AnnotationsPanel';
+import ListenBar, { type ListenBarHandle } from './ListenBar';
+import { useChapterAudio } from '../../hooks/useChapterAudio';
 import ProvenancePanel from './ProvenancePanel';
 import CharactersPanel from './CharactersPanel';
 import HumanizerPanel, { type HumanizerSeed } from './HumanizerPanel';
@@ -134,6 +136,8 @@ export default function ContentDetail() {
       queryClient.invalidateQueries({ queryKey: ['content-versions', id] });
       // A passage rewritten by hand answers the review finding about it.
       queryClient.invalidateQueries({ queryKey: ['chapter-annotations', id] });
+      // So the player can say the recording is behind the text, and marks on rewritten passages close.
+      queryClient.invalidateQueries({ queryKey: ['chapter-audio', id] });
       setTimeout(() => setSaveStatus(null), 3000);
     },
     onError: () => {
@@ -398,6 +402,11 @@ export default function ContentDetail() {
     if (revealInEditor(replaced) !== 'missing') replacedRef.current = null;
   }, [editorContent, revealInEditor]);
 
+  // A numbered chapter of a project can be heard: that is what its audiobook recording belongs to.
+  const canListen = item?.content_type === 'chapter' && !!item.project_id && item.chapter_number != null;
+  const listenRef = useRef<ListenBarHandle>(null);
+  const { data: chapterAudio } = useChapterAudio(id, canListen);
+
   if (isLoading) {
     return <div className="flex items-center justify-center h-64 text-sm text-gray-500">Loading...</div>;
   }
@@ -437,11 +446,12 @@ export default function ContentDetail() {
   const craftFindings = meta.craft_findings as { findings?: { quote?: string }[] } | undefined;
   const chapterWords = plainText(item.content_text ?? '');
   const craftAnchored = craftFindings?.findings?.filter((f) => f.quote && chapterWords.includes(plainText(f.quote))).length ?? 0;
+  const driftedHere = chapterAudio?.marks.filter((m) => m.state === 'open').length ?? 0;
   const tabs: { id: 'qa' | 'annotations' | 'characters' | 'humanize' | 'sources' | 'versions'; label: string; badge?: number; warn?: boolean }[] = [
     ...(isChapter
       ? ([
           { id: 'qa', label: 'Q/A', badge: qaFlagged || undefined, warn: qaFlagged > 0 || hasDrift },
-          { id: 'annotations', label: 'Review', badge: craftAnchored || undefined },
+          { id: 'annotations', label: 'Review', badge: craftAnchored + driftedHere || undefined, warn: driftedHere > 0 },
         ] as const)
       : []),
     // Characters across the whole book, and the humanizer for a selected passage.
@@ -776,6 +786,7 @@ export default function ContentDetail() {
               )}
             </button>
           </div>
+          {canListen && <ListenBar key={id} ref={listenRef} contentId={id!} />}
           <div className="flex-1 min-h-0 overflow-hidden">
             <RichTextEditor ref={editorRef} content={editorContent} onChange={handleSave} />
           </div>
@@ -834,6 +845,7 @@ export default function ContentDetail() {
                 <AnnotationsPanel
                   contentId={id!}
                   onReveal={revealInEditor}
+                  onPlay={(markId) => listenRef.current?.playMark(markId)}
                   onApplied={(text) => {
                     replacedRef.current = text;
                   }}

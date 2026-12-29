@@ -297,3 +297,22 @@ describe('a finding with no suggested wording', () => {
     expect(screen.queryByRole('button', { name: 'Suggest a change' })).toBeNull();
   });
 });
+
+describe('listening marks', () => {
+  it('have their own section, play from the marked place, and can be given a rewrite', async () => {
+    const MARK = { id: 'listening:m1', source: 'listening', severity: 'medium', message: 'Your attention drifted at 1:02', evidence_quote: TARGET, evidence_context: null, chapter_number: 7, suggestion: { action: 'note' }, dismissed: false };
+    mockFetch.mockImplementation(async (path: string) =>
+      (path.endsWith('/annotations') ? { ...RESPONSE, annotations: [MARK], counts: { total: 1, active: 1, by_source: { genre_eval: 0, drift_scan: 0, craft_qa: 0, listening: 1 } } } : { success: true }) as never,
+    );
+    const onPlay = vi.fn();
+    renderWithProviders(<AnnotationsPanel contentId="c1" onReveal={() => 'exact'} onPlay={onPlay} />);
+    expect(await screen.findByText('Where your attention drifted')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Play from here' }));
+    expect(onPlay).toHaveBeenCalledWith('m1');
+    fireEvent.click(screen.getByRole('button', { name: 'Suggest a change' }));
+    await waitFor(() => {
+      const call = mockFetch.mock.calls.find(([p]) => String(p).endsWith('/annotations/suggest'));
+      expect(JSON.parse(String((call![1] as { body: string }).body))).toEqual({ annotationId: 'listening:m1' });
+    });
+  });
+});

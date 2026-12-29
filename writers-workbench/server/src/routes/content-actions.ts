@@ -26,6 +26,7 @@ import type { N8nWebhookJob } from '../lib/jobs/types.js';
 import { getCreditCost } from '../services/credit-costs.js';
 import { chargeCredits, refuseIfInsufficient } from '../lib/credit-charge.js';
 import { applyToOutline, bibleCandidates, fromEngine, chapterEntry, resolveProposal, syncLogEntry, type BibleRow } from '../lib/canon-sync.js';
+import { plainText } from '../lib/plain-text.js';
 import { normalizeOutline, OutlineValidationError, outlineErrorBody } from '../lib/outline-schema.js';
 
 export const contentActionsRouter = Router();
@@ -101,7 +102,7 @@ function resolveHubWebhookUrl(): string {
 
 interface UnifiedAnnotation {
   id: string;
-  source: 'genre_eval' | 'drift_scan' | 'craft_qa';
+  source: 'genre_eval' | 'drift_scan' | 'craft_qa' | 'listening';
   severity: 'high' | 'medium' | 'low' | 'info';
   message: string;
   evidence_quote: string | null;
@@ -128,7 +129,7 @@ interface UnifiedAnnotation {
 
 const ApplyAnnotationSchema = z.object({
   annotationId: z.string().min(1),
-  source: z.enum(['genre_eval', 'drift_scan', 'craft_qa']),
+  source: z.enum(['genre_eval', 'drift_scan', 'craft_qa', 'listening']),
   // Optional override of the replacement text — lets the user tweak the
   // suggestion before applying.
   replacementText: z.string().min(1).max(20000).optional(),
@@ -136,7 +137,7 @@ const ApplyAnnotationSchema = z.object({
 
 const DismissAnnotationSchema = z.object({
   annotationId: z.string().min(1),
-  source: z.enum(['genre_eval', 'drift_scan', 'craft_qa']),
+  source: z.enum(['genre_eval', 'drift_scan', 'craft_qa', 'listening']),
 });
 
 // Continuity defects are real defects and rare (0-4 chapters in 96 on a full book run). Craft
@@ -165,26 +166,7 @@ const CRAFT_DIMENSION_LABELS: Record<string, string> = {
   story_turn_density: 'Pacing — no story turn',
 };
 
-/**
- * The words of a chapter or quote, without markup: tags gone, the common entities decoded, markdown
- * emphasis dropped, whitespace collapsed. A chapter is plain text until the editor saves it, and HTML
- * after; a quote taken from one must still be recognised in the other.
- */
-export function plainText(s: string): string {
-  return s
-    // A block boundary is a word break; an inline tag (<em>) sits inside a word as often as not.
-    .replace(/<\/?(p|div|h[1-6]|li|ul|ol|blockquote|br|hr)\b[^>]*>/gi, ' ')
-    .replace(/<[^>]+>/g, '')
-    .replace(/&nbsp;/g, ' ')
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;|&apos;/g, "'")
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&amp;/g, '&')
-    .replace(/[*_]/g, '')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
+export { plainText };
 
 /**
  * Where a plain-text quote sits in a chapter that has been saved as HTML.
@@ -346,6 +328,74 @@ export function buildCraftAnnotations(
   return out;
 }
 
+// ---- Source 4: listening. Where the author's attention drifted while the chapter was read aloud
+// (chapter_listen_marks_v2, written by /api/audiobook/chapter/:id/marks). ----
+
+const LISTENING_ID = 'listening:';
+/** What the engine is told to do with a passage the author's mind wandered in. */
+const LISTENING_FIX =
+  'Make it hold a listener: bring the human moment, the want or the turn forward, make the detail specific, and cut what lingers or repeats.';
+
+export interface ListenMark {
+  id: string;
+  at_s: number | string;
+  quote: string;
+  note: string;
+  replacements: unknown;
+  dismissed_at: string | null;
+}
+
+/** The chapter's marks. None, rather than an error, when they cannot be read: the other findings still show. */
+async function loadListenMarks(userId: string, contentId: string): Promise<ListenMark[]> {
+  try {
+    const { data, error } = await getSupabaseAdmin()
+      .from('chapter_listen_marks_v2')
+      .select('id, at_s, quote, note, replacements, dismissed_at')
+      .eq('content_id', contentId)
+      .eq('user_id', userId)
+      .order('at_s');
+    if (error) throw new Error(error.message);
+    return Array.isArray(data) ? (data as unknown as ListenMark[]) : [];
+  } catch (err) {
+    logger.warn({ err, contentId }, 'content-actions: listening marks unreadable');
+    return [];
+  }
+}
+
+function clock(seconds: number): string {
+  const s = Math.max(0, Math.floor(seconds));
+  const [h, m, x] = [Math.floor(s / 3600), Math.floor((s % 3600) / 60), s % 60];
+  return `${h ? `${h}:${String(m).padStart(2, '0')}` : m}:${String(x).padStart(2, '0')}`;
+}
+
+/**
+ * The marks as review findings. Built through the craft builder, so a mark is pinned, called answered
+ * once its passage is rewritten, and offered replacements exactly as a Q/A finding is.
+ */
+export function buildListenAnnotations(marks: ListenMark[], chapterNumber: number | null, chapterText: string): UnifiedAnnotation[] {
+  return marks.flatMap((m) => {
+    const replacements = Array.isArray(m.replacements) ? m.replacements.filter((x): x is string => typeof x === 'string') : [];
+    const note = m.note.trim();
+    const finding = {
+      dimension: 'listening',
+      quote: m.quote,
+      problem: `The author's attention drifted while listening to this passage read aloud.${note ? ` Their note: ${note}` : ''}`,
+      fix: LISTENING_FIX,
+      replacement: replacements[replacements.length - 1],
+      replacements,
+    };
+    return buildCraftAnnotations({ craft_findings: { findings: [finding] } }, chapterNumber, chapterText, new Set()).map((a) => ({
+      ...a,
+      id: `${LISTENING_ID}${m.id}`,
+      source: 'listening' as const,
+      severity: 'medium' as const,
+      message: `Your attention drifted at ${clock(Number(m.at_s))}${note ? `: ${note}` : ''}`,
+      evidence_context: null,
+      dismissed: Boolean(m.dismissed_at),
+    }));
+  });
+}
+
 /**
  * Build the deterministic ID for an annotation so the same flag re-fetched
  * later collapses onto the same row in `metadata.dismissed_annotations`.
@@ -501,6 +551,7 @@ contentActionsRouter.get('/:id/annotations', async (req: Request, res: Response)
     annotations.push(
       ...buildCraftAnnotations(meta, chapter.chapter_number, chapter.content_text || '', dismissed),
     );
+    annotations.push(...buildListenAnnotations(await loadListenMarks(userId, chapter.id), chapter.chapter_number, chapter.content_text || ''));
 
     res.json({
       success: true,
@@ -512,6 +563,7 @@ contentActionsRouter.get('/:id/annotations', async (req: Request, res: Response)
           genre_eval: annotations.filter((a) => a.source === 'genre_eval').length,
           drift_scan: annotations.filter((a) => a.source === 'drift_scan').length,
           craft_qa: annotations.filter((a) => a.source === 'craft_qa').length,
+          listening: annotations.filter((a) => a.source === 'listening').length,
         },
       },
     });
@@ -621,10 +673,13 @@ contentActionsRouter.post(
             }
           }
         }
-      } else if (source === 'craft_qa') {
+      } else if (source === 'craft_qa' || source === 'listening') {
         // Rebuilt through the same function the GET uses, so the span that is applied is by
         // construction the span that was shown.
-        const built = buildCraftAnnotations(meta, chapter.chapter_number, chapter.content_text || '', dismissed);
+        const built =
+          source === 'listening'
+            ? buildListenAnnotations(await loadListenMarks(userId, chapter.id), chapter.chapter_number, chapter.content_text || '')
+            : buildCraftAnnotations(meta, chapter.chapter_number, chapter.content_text || '', dismissed);
         const hit = built.find((a) => a.id === annotationId);
         const sug = hit?.suggestion;
         if (sug?.action === 'replace' && sug.target_text) {
@@ -726,7 +781,8 @@ contentActionsRouter.post(
       if (instruction) newText = newText.replace(/<p>\s*<\/p>/g, '').replace(/\n{3,}/g, '\n\n');
 
       // Mark the annotation dismissed so the UI doesn't re-surface it after apply.
-      dismissed.add(annotationId);
+      // A listening mark needs no such note: its passage is gone from the chapter, which is what "answered" means.
+      if (source !== 'listening') dismissed.add(annotationId);
       const newMetadata = { ...meta, dismissed_annotations: [...dismissed] };
 
       await supabase
@@ -800,8 +856,13 @@ contentActionsRouter.post(
       }
       const meta = (chapter.metadata as Record<string, unknown>) || {};
       const text = (chapter.content_text as string | null) || '';
-      const annotation = buildCraftAnnotations(meta, chapter.chapter_number, text, new Set()).find((a) => a.id === annotationId);
-      if (!annotation || annotation.source !== 'craft_qa' || annotation.resolved) {
+      const listening = annotationId.startsWith(LISTENING_ID);
+      const annotation = (
+        listening
+          ? buildListenAnnotations(await loadListenMarks(userId, chapter.id), chapter.chapter_number, text)
+          : buildCraftAnnotations(meta, chapter.chapter_number, text, new Set())
+      ).find((a) => a.id === annotationId);
+      if (!annotation || annotation.resolved) {
         res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'That finding is not open any more.' } });
         return;
       }
@@ -838,6 +899,18 @@ contentActionsRouter.post(
         res.status(422).json({ success: false, error: { code: 'NO_SUGGESTION', message: result.reason || 'The engine could not write a safe replacement.' } });
         return;
       }
+      const applicable = at >= 0 || locateSpan(text, quote) !== null;
+      if (listening) {
+        const history = annotation.alternatives ?? [];
+        const { error: keepErr } = await supabase
+          .from('chapter_listen_marks_v2')
+          .update({ replacements: [...history.filter((h) => h !== result.text), result.text].slice(-5), updated_at: new Date().toISOString() })
+          .eq('id', annotationId.slice(LISTENING_ID.length))
+          .eq('user_id', userId);
+        if (keepErr) throw new Error(keepErr.message);
+        res.json({ success: true, data: { replacement: result.text, applicable, new_names: result.new_names ?? [] } });
+        return;
+      }
       // Kept on the finding, so a reload shows it and the panel's own Apply, Edit and Humanizer all
       // work from the stored wording.
       const block = (meta.craft_findings as Record<string, unknown> | undefined) || {};
@@ -857,7 +930,7 @@ contentActionsRouter.post(
         .update({ metadata: { ...meta, craft_findings: { ...block, findings } } })
         .eq('id', chapter.id)
         .eq('user_id', userId);
-      res.json({ success: true, data: { replacement: result.text, applicable: at >= 0 || locateSpan(text, quote) !== null, new_names: result.new_names ?? [] } });
+      res.json({ success: true, data: { replacement: result.text, applicable, new_names: result.new_names ?? [] } });
     } catch (err) {
       logger.error({ err, userId, contentId: id }, 'content-actions: annotation suggest failed');
       res.status(500).json({ success: false, error: { code: 'SUGGEST_FAILED', message: err instanceof Error ? err.message : 'Could not write a suggestion' } });
@@ -1087,6 +1160,18 @@ contentActionsRouter.post(
         .single();
       if (error || !chapter) {
         res.status(404).json({ success: false, error: { code: 'NOT_FOUND' } });
+        return;
+      }
+      if (annotationId.startsWith(LISTENING_ID)) {
+        const now = new Date().toISOString();
+        const { error: markErr } = await supabase
+          .from('chapter_listen_marks_v2')
+          .update({ dismissed_at: now, updated_at: now })
+          .eq('id', annotationId.slice(LISTENING_ID.length))
+          .eq('content_id', chapter.id)
+          .eq('user_id', userId);
+        if (markErr) throw new Error(markErr.message);
+        res.json({ success: true, dismissed: annotationId });
         return;
       }
       const meta = (chapter.metadata as Record<string, unknown>) || {};
