@@ -2,6 +2,7 @@ import { useEditor, EditorContent } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
 import Placeholder from '@tiptap/extension-placeholder';
 import Link from '@tiptap/extension-link';
+import { TableKit } from '@tiptap/extension-table';
 import { useEffect, useRef, useCallback, useState, forwardRef, useImperativeHandle } from 'react';
 import { UNSAFE_DataRouterContext } from 'react-router-dom';
 import { useContext } from 'react';
@@ -23,6 +24,11 @@ interface RichTextEditorProps {
   onChange: (html: string) => void;
   editable?: boolean;
   placeholder?: string;
+  /**
+   * 'markdown' for text that is stored as Markdown (research reports). Tables are kept, and the format
+   * block is not offered, because Markdown has no way to store its fonts and spacing.
+   */
+  storage?: 'html' | 'markdown';
 }
 
 /** What a review panel can ask the editor to do: show me this passage. */
@@ -36,10 +42,12 @@ export interface RichTextEditorHandle {
   clearReveal: () => void;
   /** The text the author has selected, paragraphs separated by a blank line; '' when none. */
   getSelectedText: () => string;
+  /** Save typing that the two-second auto-save has not picked up yet. Does nothing when there is none. */
+  flush: () => void;
 }
 
 const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorProps>(function RichTextEditor(
-  { content, onChange, editable = true, placeholder = 'Start writing...' },
+  { content, onChange, editable = true, placeholder = 'Start writing...', storage = 'html' },
   ref,
 ) {
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -67,6 +75,7 @@ const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorProps>(fun
       RevealHighlight,
       FindHighlight,
       FormatBlock,
+      ...(storage === 'markdown' ? [TableKit.configure({ table: { resizable: false } })] : []),
     ],
     content,
     editable,
@@ -189,7 +198,22 @@ const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorProps>(fun
     return from === to ? '' : editor.state.doc.textBetween(from, to, '\n\n').trim();
   }, [editor]);
 
-  useImperativeHandle(ref, () => ({ reveal, clearReveal, getSelectedText }), [reveal, clearReveal, getSelectedText]);
+  const flush = useCallback(() => {
+    if (!editor || !typingRef.current) return;
+    if (debounceRef.current) {
+      clearTimeout(debounceRef.current);
+      debounceRef.current = null;
+    }
+    typingRef.current = false;
+    onChange(editor.getHTML());
+    setIsDirty(false);
+  }, [editor, onChange]);
+
+  useImperativeHandle(
+    ref,
+    () => ({ reveal, clearReveal, getSelectedText, flush }),
+    [reveal, clearReveal, getSelectedText, flush],
+  );
 
   // Find box. Marks every match and scrolls to the current one. The marks are decorations, so the
   // chapter does not go dirty and nothing is saved by looking.
@@ -245,7 +269,7 @@ const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorProps>(fun
 
   return (
     <div className="flex flex-col h-full">
-      {editable && <EditorToolbar editor={editor} onSave={saveNow} onFormatBlock={() => setFormatOpen((o) => !o)} formatOpen={formatOpen} />}
+      {editable && <EditorToolbar editor={editor} onSave={saveNow} onFormatBlock={storage === 'markdown' ? undefined : () => setFormatOpen((o) => !o)} formatOpen={formatOpen} />}
       {editable && formatOpen && <FormatBlockPanel editor={editor} />}
       <div
         className={`flex flex-wrap items-center gap-2 border border-gray-200 bg-white px-3 py-1.5 text-xs dark:border-gray-700 dark:bg-gray-900 ${

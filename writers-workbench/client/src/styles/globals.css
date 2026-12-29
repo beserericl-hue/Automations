@@ -8,6 +8,28 @@
   }
 }
 
+/* A finished report, formatted for reading (research reports are stored as Markdown). */
+.formatted-text { @apply text-sm leading-relaxed text-gray-700 dark:text-gray-300 break-words; }
+.formatted-text > :first-child { @apply mt-0; }
+.formatted-text h1 { @apply text-xl font-bold mt-6 mb-3 text-gray-900 dark:text-white; }
+.formatted-text h2 { @apply text-lg font-semibold mt-6 mb-2 text-gray-900 dark:text-white; }
+.formatted-text h3 { @apply text-base font-semibold mt-4 mb-2 text-gray-900 dark:text-white; }
+.formatted-text :is(h4, h5, h6) { @apply font-semibold mt-3 mb-1 text-gray-900 dark:text-white; }
+.formatted-text p { @apply my-2; }
+.formatted-text strong { @apply font-semibold text-gray-900 dark:text-white; }
+.formatted-text ul { @apply list-disc pl-6 my-2; }
+.formatted-text ol { @apply list-decimal pl-6 my-2; }
+.formatted-text li { @apply my-1; }
+.formatted-text li > p { @apply my-0; }
+.formatted-text a { @apply text-brand-600 underline hover:text-brand-700 dark:text-brand-400; }
+.formatted-text blockquote { @apply border-l-4 border-gray-300 pl-4 italic my-3 dark:border-gray-600; }
+.formatted-text hr { @apply my-6 border-gray-200 dark:border-gray-700; }
+.formatted-text code { @apply bg-gray-100 px-1 py-0.5 rounded dark:bg-gray-800; }
+.formatted-text pre { @apply bg-gray-100 p-4 rounded-lg overflow-x-auto my-3 dark:bg-gray-800; }
+:is(.formatted-text, .ProseMirror) table { @apply block max-w-full overflow-x-auto border-collapse my-3; }
+:is(.formatted-text, .ProseMirror) :is(th, td) { @apply border border-gray-200 px-3 py-1.5 text-left align-top dark:border-gray-700; }
+:is(.formatted-text, .ProseMirror) th { @apply bg-gray-50 font-semibold dark:bg-gray-800; }
+
 /* TipTap editor prose styles */
 .ProseMirror {
   outline: none;

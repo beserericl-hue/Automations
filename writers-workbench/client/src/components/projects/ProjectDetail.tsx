@@ -15,6 +15,8 @@ import ProjectEditForm from './ProjectEditForm';
 import ImageGallery from '../images/ImageGallery';
 import SocialMediaPanel from '../social/SocialMediaPanel';
 import ResearchRunBox from '../research/ResearchRunBox';
+import FormattedReport from '../research/FormattedReport';
+import { reportPreview } from '../../lib/research-format';
 import OutlineReviseBox from './OutlineReviseBox';
 import SeriesBiblePanel, { isSeriesBibleEntry, pickSeriesBible } from './SeriesBiblePanel';
 import CostDashboard from '../cost/CostDashboard';
@@ -1632,13 +1634,11 @@ function ResearchTab({ reports, projectId, userId }: { reports: ResearchReport[]
             </button>
             {isExpanded && report.content && (
               <div className="mt-3 border-t border-gray-100 pt-3 dark:border-gray-700">
-                <div className="text-sm text-gray-700 dark:text-gray-300 leading-relaxed whitespace-pre-line">
-                  {report.content}
-                </div>
+                <FormattedReport content={report.content} />
               </div>
             )}
             {!isExpanded && report.content && (
-              <p className="mt-2 text-xs text-gray-500 leading-relaxed line-clamp-2">{report.content.substring(0, 200)}...</p>
+              <p className="mt-2 text-xs text-gray-500 leading-relaxed line-clamp-2">{reportPreview(report.content)}</p>
             )}
           </div>
         );

@@ -1,12 +1,13 @@
 import { useParams, useNavigate } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { useCallback, useState, useMemo } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { supabase } from '../../config/supabase';
 import { useUser } from '../../contexts/UserContext';
 import { apiFetch, type ApiEnvelope } from '../../lib/api';
-import RichTextEditor from '../editor/RichTextEditor';
+import RichTextEditor, { type RichTextEditorHandle } from '../editor/RichTextEditor';
+import FormattedReport from './FormattedReport';
 import ConfirmDialog from '../shared/ConfirmDialog';
-import { contentToHtml } from '../../lib/content-utils';
+import { htmlToMarkdown, reportToEditorHtml } from '../../lib/research-format';
 import type { ResearchReport } from '../../types/database';
 
 export default function ResearchDetail() {
@@ -17,6 +18,11 @@ export default function ResearchDetail() {
   const userId = profile?.user_id;
   const [saveStatus, setSaveStatus] = useState<'saved' | 'saving' | 'error' | null>(null);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
+  // What the editor was opened with; null while the report is only being read. Held still while
+  // editing, so the refetch after each save does not replace the document under the cursor.
+  const [editing, setEditing] = useState<string | null>(null);
+  const editorRef = useRef<RichTextEditorHandle>(null);
+  const lastSaved = useRef('');
 
   const { data: report, isLoading, isError, error } = useQuery({
     queryKey: ['research-detail', id, isImpersonating],
@@ -40,31 +46,37 @@ export default function ResearchDetail() {
   });
 
   const saveMutation = useMutation({
-    mutationFn: async (html: string) => {
+    mutationFn: async (content: string) => {
       setSaveStatus('saving');
       if (isImpersonating) {
         await apiFetch(`/api/impersonate/write/research/${id}`, {
           method: 'PATCH',
-          body: JSON.stringify({ content: html }),
+          body: JSON.stringify({ content }),
         });
         return;
       }
       const { error } = await supabase
         .from('research_reports_v2')
         .update({
-          content: html,
+          content,
           updated_at: new Date().toISOString(),
         })
         .eq('id', id!)
         .eq('user_id', userId!);
       if (error) throw error;
     },
-    onSuccess: () => {
+    onSuccess: (_saved, content) => {
       setSaveStatus('saved');
+      queryClient.setQueryData<ResearchReport | null>(
+        ['research-detail', id, isImpersonating],
+        (old) => (old ? { ...old, content } : old),
+      );
       queryClient.invalidateQueries({ queryKey: ['research-detail', id] });
+      queryClient.invalidateQueries({ queryKey: ['project-research'] });
       setTimeout(() => setSaveStatus(null), 3000);
     },
     onError: () => {
+      lastSaved.current = ''; // not stored: the next save must go through
       setSaveStatus('error');
     },
   });
@@ -89,11 +101,19 @@ export default function ResearchDetail() {
     },
   });
 
-  const handleSave = useCallback((html: string) => {
-    saveMutation.mutate(html);
-  }, [saveMutation]);
-
-  const editorContent = useMemo(() => contentToHtml(report?.content ?? null), [report?.content]);
+  // The editor works in HTML; reports are stored as Markdown.
+  const { mutate: save } = saveMutation;
+  // The editor reports a change of its own when it opens (it adds an empty last line), so only a text
+  // that differs from the stored one is saved: opening a report must not rewrite it.
+  const handleSave = useCallback(
+    (html: string) => {
+      const markdown = htmlToMarkdown(html);
+      if (markdown === lastSaved.current) return;
+      lastSaved.current = markdown;
+      save(markdown);
+    },
+    [save],
+  );
 
   if (isLoading) {
     return <div className="flex items-center justify-center h-64 text-sm text-gray-500">Loading...</div>;
@@ -138,6 +158,21 @@ export default function ResearchDetail() {
           {saveStatus === 'error' && <span className="text-xs text-red-500">Save failed</span>}
 
           <button
+            onClick={() => {
+              if (editing === null) {
+                const html = reportToEditorHtml(report.content);
+                lastSaved.current = htmlToMarkdown(html);
+                setEditing(html);
+              } else {
+                editorRef.current?.flush();
+                setEditing(null);
+              }
+            }}
+            className="rounded-lg px-3 py-1.5 text-xs font-medium border border-gray-300 text-gray-700 hover:bg-gray-50 dark:border-gray-600 dark:text-gray-200 dark:hover:bg-gray-800"
+          >
+            {editing === null ? 'Edit' : 'Done'}
+          </button>
+          <button
             onClick={() => setShowDeleteConfirm(true)}
             className="rounded-lg px-3 py-1.5 text-xs font-medium border border-red-300 text-red-600 hover:bg-red-50 dark:border-red-700 dark:text-red-400 dark:hover:bg-red-950"
           >
@@ -146,13 +181,15 @@ export default function ResearchDetail() {
         </div>
       </div>
 
-      {/* Editor */}
-      <div className="flex-1 min-h-0">
-        <RichTextEditor
-          content={editorContent}
-          onChange={handleSave}
-        />
-      </div>
+      {editing === null ? (
+        <div className="rounded-lg border border-gray-200 bg-white px-6 py-4 dark:border-gray-700 dark:bg-gray-900">
+          <FormattedReport content={report.content} />
+        </div>
+      ) : (
+        <div className="flex-1 min-h-0">
+          <RichTextEditor ref={editorRef} content={editing} onChange={handleSave} storage="markdown" />
+        </div>
+      )}
 
       <ConfirmDialog
         open={showDeleteConfirm}
