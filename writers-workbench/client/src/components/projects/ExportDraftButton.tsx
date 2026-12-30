@@ -2,7 +2,8 @@
  * Export Draft: a hard copy of the outline or of the whole manuscript, as a Word document.
  *
  * Not a publishing export. The outline draft has the premise, characters, every chapter and every
- * chapter's outline. The manuscript draft lists the chapter titles, then every chapter in full,
+ * chapter's outline. The outline-bible draft is the same with the story bible after it, in one file.
+ * The manuscript draft lists the chapter titles, then every chapter in full,
  * whatever its status.
  */
 import { useState } from 'react';
@@ -10,7 +11,17 @@ import type { SeriesBook } from '../publishing/SeriesPanel';
 import { supabase } from '../../config/supabase';
 import { useToast } from '../../contexts/ToastContext';
 
-export type DraftPart = 'outline' | 'manuscript';
+export type DraftPart = 'outline' | 'outline-bible' | 'manuscript';
+
+const PARTS: Record<DraftPart, { what: string; label: string; title: string }> = {
+  outline: { what: 'outline', label: 'Export Draft', title: 'Download the complete outline and every chapter outline as a Word document' },
+  'outline-bible': {
+    what: 'outline and story bible',
+    label: 'Export Outline + Story Bible',
+    title: 'Download the complete outline and the whole story bible together in one Word document',
+  },
+  manuscript: { what: 'manuscript', label: 'Export Draft', title: 'Download the chapter titles and the complete manuscript as a Word document' },
+};
 
 /** The file name the server sent, or a fallback. */
 function fileNameOf(disposition: string | null, fallback: string): string {
@@ -21,7 +32,7 @@ function fileNameOf(disposition: string | null, fallback: string): string {
 export default function ExportDraftButton({ projectId, part, books = [] }: { projectId: string; part: DraftPart; books?: SeriesBook[] }) {
   const { addToast } = useToast();
   const [busy, setBusy] = useState(false);
-  const what = part === 'outline' ? 'outline' : 'manuscript';
+  const { what, label: idleLabel, title } = PARTS[part];
 
   const [open, setOpen] = useState(false);
   const [picked, setPicked] = useState<number[]>([]);
@@ -72,23 +83,19 @@ export default function ExportDraftButton({ projectId, part, books = [] }: { pro
     }
   };
 
-  const label = busy ? 'Building the document…' : 'Export Draft';
+  const label = busy ? 'Building the document…' : idleLabel;
   const btn =
     'rounded-lg border border-gray-300 px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-50 whitespace-nowrap dark:border-gray-600 dark:text-gray-300 dark:hover:bg-gray-800';
 
-  // Outline, or a manuscript that is a single book: one button.
-  if (part === 'outline' || books.length < 2) {
+  // Outline (with or without the bible), or a manuscript that is a single book: one button.
+  if (part !== 'manuscript' || books.length < 2) {
     return (
       <button
         type="button"
         data-testid={`export-draft-${part}`}
         onClick={() => run()}
         disabled={busy}
-        title={
-          part === 'outline'
-            ? 'Download the complete outline and every chapter outline as a Word document'
-            : 'Download the chapter titles and the complete manuscript as a Word document'
-        }
+        title={title}
         className={btn}
       >
         {label}

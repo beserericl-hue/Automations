@@ -228,6 +228,79 @@ export function outlineParagraphs(project: DraftProject): Paragraph[] {
   return out;
 }
 
+/** One story bible row, for the draft that carries the outline and the bible together. */
+export interface DraftBibleEntry {
+  entry_type: string;
+  name: string;
+  description: string | null;
+  chapter_introduced: number | null;
+  updated_at: string | null;
+}
+
+/** The order the groups appear in. A type not listed here follows, under its own name. */
+const BIBLE_GROUPS: [string, string][] = [
+  ['character', 'Characters'],
+  ['place', 'Places'],
+  ['location', 'Locations'],
+  ['object', 'Objects'],
+  ['item', 'Items'],
+  ['concept', 'Concepts'],
+  ['event', 'Events'],
+  ['timeline', 'Timeline'],
+  ['plot_thread', 'Plot threads'],
+  ['world_rule', 'World rules'],
+];
+
+/**
+ * The entries the project's Story Bible tab shows, so the file and the screen agree. Same rules as
+ * dedupeBibleEntries in the client's ProjectDetail.tsx (change both together): the engine's own
+ * "Series Bible" row, possessive names and unnamed "The clerk" characters are left out, and a name
+ * entered twice is kept once.
+ */
+export function shownBibleEntries(entries: DraftBibleEntry[]): DraftBibleEntry[] {
+  const byKey = new Map<string, DraftBibleEntry>();
+  for (const e of entries) {
+    const name = str(e.name);
+    const low = name.toLowerCase();
+    if (e.entry_type === 'concept' && low === 'series bible') continue;
+    if (name.length < 2 || low.includes("'s ") || low.endsWith("'s")) continue;
+    if (e.entry_type === 'character' && (/^(the|a|an)\s/.test(low) || name === low)) continue;
+    const key = `${e.entry_type}:${low.replace(/^the\s+/, '').replace(/['’]s\b.*$/, '').trim()}`;
+    const prev = byKey.get(key);
+    if (!prev || (e.description?.length ?? 0) > (prev.description?.length ?? 0) || (e.updated_at ?? '') > (prev.updated_at ?? '')) byKey.set(key, e);
+  }
+  return [...byKey.values()];
+}
+
+/** The story bible, starting on a new page: each kind of entry under its heading, in name order. */
+export function bibleParagraphs(entries: DraftBibleEntry[]): Paragraph[] {
+  const shown = shownBibleEntries(entries);
+  const out: Paragraph[] = [
+    new Paragraph({
+      heading: HeadingLevel.HEADING_1,
+      pageBreakBefore: true,
+      alignment: AlignmentType.CENTER,
+      spacing: { after: 360 },
+      children: [new TextRun({ text: 'Story Bible', bold: true, font: BODY_FONT, size: 44 })],
+    }),
+  ];
+  if (!shown.length) return [...out, body('This project has no story bible entries yet.', { italics: true })];
+  const known = BIBLE_GROUPS.map(([type]) => type);
+  const others = [...new Set(shown.map((e) => e.entry_type))].filter((t) => !known.includes(t)).sort();
+  for (const [type, label] of [...BIBLE_GROUPS, ...others.map((t): [string, string] => [t, t.replace(/_/g, ' ')])]) {
+    const items = shown.filter((e) => e.entry_type === type).sort((a, b) => str(a.name).localeCompare(str(b.name), 'en', { numeric: true }));
+    if (!items.length) continue;
+    out.push(heading(`${label} (${items.length})`, HeadingLevel.HEADING_2, 30, 360));
+    for (const e of items) {
+      const n = e.chapter_introduced;
+      const where = n == null ? '' : ` (${n === 0 ? 'Prologue' : n === 999 ? 'Epilogue' : `Ch. ${n}`})`;
+      const [first = '', ...rest] = str(e.description).split(/\n+/).map((t) => t.trim()).filter(Boolean);
+      out.push(body(first, { bold: `${str(e.name)}${where}:` }), ...rest.map((t) => body(t)));
+    }
+  }
+  return out;
+}
+
 const pageProps = { page: { size: LETTER, margin: MARGINS } };
 
 export async function buildOutlineDraft(project: DraftProject): Promise<Buffer> {
@@ -235,6 +308,16 @@ export async function buildOutlineDraft(project: DraftProject): Promise<Buffer> 
     creator: 'Writers Workbench',
     title: `${project.title}: outline`,
     sections: [{ properties: pageProps, footers: { default: footer() }, children: outlineParagraphs(project) }],
+  });
+  return Buffer.from(await Packer.toBuffer(doc));
+}
+
+/** The whole outline, then the whole story bible, in one document. */
+export async function buildOutlineBibleDraft(project: DraftProject, entries: DraftBibleEntry[]): Promise<Buffer> {
+  const doc = new Document({
+    creator: 'Writers Workbench',
+    title: `${project.title}: outline and story bible`,
+    sections: [{ properties: pageProps, footers: { default: footer() }, children: [...outlineParagraphs(project), ...bibleParagraphs(entries)] }],
   });
   return Buffer.from(await Packer.toBuffer(doc));
 }

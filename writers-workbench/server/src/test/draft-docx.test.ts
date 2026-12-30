@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import JSZip from 'jszip';
-import { buildManuscriptDraft, buildOutlineDraft, chapterLabel } from '../lib/draft-docx.js';
+import { buildManuscriptDraft, buildOutlineBibleDraft, buildOutlineDraft, chapterLabel } from '../lib/draft-docx.js';
 
 const xmlOf = async (buf: Buffer): Promise<string> => (await (await JSZip.loadAsync(buf)).file('word/document.xml')!.async('string'));
 
@@ -66,6 +66,33 @@ describe('the hard-copy draft', () => {
     for (const t of ['Four ossuaries on the Potomac.', 'Marcus (lead):', 'Preservation officer', 'Chapter 25: The Survey', 'Sylvia runs the radar.', 'Survey day', '1. Dawn:', 'She arrives.', 'Setting: The bluff', 'Prologue: Before', 'A list entry.']) {
       expect(xml).toContain(t);
     }
+  });
+
+  it('puts the story bible after the outline in one file: grouped, in name order, as the Story Bible tab shows it', async () => {
+    const e = (entry_type: string, name: string, description: string, chapter_introduced: number | null = null) => ({ entry_type, name, description, chapter_introduced, updated_at: '2026-01-01' });
+    const project = { title: 'The Ossuary', outline: { premise: 'Four ossuaries.', chapters: [{ chapter_number: 1, title: 'The Survey', beat: 'Sylvia runs the radar.' }] } };
+    const xml = await xmlOf(
+      await buildOutlineBibleDraft(project, [
+        e('concept', 'Ladder 10', 'Tenth.'),
+        e('concept', 'Ladder 9', 'Ninth.'),
+        e('concept', 'Series Bible', 'SYNOPSIS: engine card'),
+        e('character', 'Sylvia', 'Runs the radar.\nCareful.', 17),
+        e('character', 'Marcus', 'Short.', 0),
+        e('character', 'marcus Atwell', 'Curator.'),
+        e('character', 'Marcus', 'The longer description.', 0),
+        e('character', 'The clerk', 'Nobody.'),
+        e('place', 'The bluff', 'Above the river.'),
+        e('ship_name', 'Dove', 'A pinnace.'),
+      ]),
+    );
+    const order = ['Four ossuaries.', 'Sylvia runs the radar.', 'Story Bible', 'Characters (3)', 'Marcus (Prologue):', 'The longer description.', 'Sylvia (Ch. 17):', 'Runs the radar.', 'Careful.', 'Places (1)', 'The bluff:', 'Concepts (2)', 'Ladder 9:', 'Ladder 10:', 'ship name (1)', 'Dove:'];
+    const at = order.map((t) => xml.indexOf(t));
+    expect(at.every((i) => i > 0)).toBe(true);
+    expect(at).toEqual([...at].sort((a, b) => a - b));
+    for (const t of ['engine card', 'The clerk', 'Short.']) expect(xml).not.toContain(t);
+    expect(await xmlOf(await buildOutlineBibleDraft(project, []))).toContain('no story bible entries yet');
+    // The outline on its own is unchanged.
+    expect(await xmlOf(await buildOutlineDraft(project))).not.toContain('Story Bible');
   });
 
   it('labels prologue, epilogue and numbered chapters', () => {

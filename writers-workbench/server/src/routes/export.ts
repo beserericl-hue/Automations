@@ -9,7 +9,7 @@ import { z } from 'zod';
 import { buildEpub, epubFilename, type EpubChapter } from '../lib/epub.js';
 import { composeCover } from '../lib/cover.js';
 import { buildKdpPackage } from '../lib/kdp-package.js';
-import { buildManuscriptDraft, buildOutlineDraft, type DraftBook, type DraftChapter } from '../lib/draft-docx.js';
+import { buildManuscriptDraft, buildOutlineBibleDraft, buildOutlineDraft, type DraftBibleEntry, type DraftBook, type DraftChapter } from '../lib/draft-docx.js';
 import { bookTitle, plannedBooks } from '../lib/series.js';
 import { loadBookSource } from '../lib/book-source.js';
 import { downloadCover, findCover } from '../lib/book-cover.js';
@@ -190,13 +190,14 @@ exportRouter.post('/docx', requireAuth, requireTierFeature('kdp_export'), valida
  *     tags: [Export]
  *     summary: A hard-copy draft as a .docx (not a publishing export)
  *     description: >
- *       part=outline: the outline and every chapter's outline. part=manuscript: the chapter titles listed,
+ *       part=outline: the outline and every chapter's outline. part=outline-bible: the same, then the
+ *       story bible, in one file. part=manuscript: the chapter titles listed,
  *       then every chapter in full, whatever its status.
  */
 exportRouter.get('/project/:id/draft/:part', requireAuth, async (req, res) => {
   const part = String(req.params.part);
-  if (part !== 'outline' && part !== 'manuscript') {
-    res.status(400).json({ success: false, error: { code: 'BAD_PART', message: 'part must be outline or manuscript' } });
+  if (part !== 'outline' && part !== 'outline-bible' && part !== 'manuscript') {
+    res.status(400).json({ success: false, error: { code: 'BAD_PART', message: 'part must be outline, outline-bible or manuscript' } });
     return;
   }
   try {
@@ -214,13 +215,32 @@ exportRouter.get('/project/:id/draft/:part', requireAuth, async (req, res) => {
     }
     let buffer: Buffer;
     let bookSuffix = '';
-    if (part === 'outline') {
+    if (part === 'outline' || part === 'outline-bible') {
       const hasOutline = Boolean(project.outline && (project.outline as Record<string, unknown>).chapters);
       if (!hasOutline) {
         res.status(422).json({ success: false, error: { code: 'NO_OUTLINE', message: 'This project has no outline yet.' } });
         return;
       }
-      buffer = await buildOutlineDraft({ title: project.title, outline: project.outline as Record<string, unknown> });
+      const draft = { title: project.title, outline: project.outline as Record<string, unknown> };
+      if (part === 'outline') {
+        buffer = await buildOutlineDraft(draft);
+      } else {
+        const entries: DraftBibleEntry[] = [];
+        for (let page = 0; ; page += 1) {
+          const { data, error } = await supabase
+            .from('story_bible_v2')
+            .select('entry_type, name, description, chapter_introduced, updated_at')
+            .eq('project_id', String(req.params.id))
+            .eq('user_id', req.userId!)
+            .is('deleted_at', null)
+            .order('id', { ascending: true })
+            .range(page * 1000, page * 1000 + 999);
+          if (error) throw new Error(error.message);
+          entries.push(...((data ?? []) as DraftBibleEntry[]));
+          if ((data ?? []).length < 1000) break;
+        }
+        buffer = await buildOutlineBibleDraft(draft, entries);
+      }
     } else {
       const chapters: DraftChapter[] = [];
       for (let page = 0; ; page += 1) {
@@ -269,7 +289,7 @@ exportRouter.get('/project/:id/draft/:part', requireAuth, async (req, res) => {
     }
     const base = String(project.title).replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_+|_+$/g, '') || 'project';
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
-    res.setHeader('Content-Disposition', `attachment; filename="${base}${bookSuffix}_${part}_draft.docx"`);
+    res.setHeader('Content-Disposition', `attachment; filename="${base}${bookSuffix}_${part.replace('-', '_')}_draft.docx"`);
     res.send(buffer);
   } catch (err) {
     logger.error({ err, userId: req.userId }, 'export: draft failed');
