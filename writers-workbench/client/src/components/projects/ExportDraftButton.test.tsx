@@ -27,6 +27,17 @@ describe('Export Draft', () => {
     expect(await screen.findByText(/outline draft is downloading/)).toBeInTheDocument();
   });
 
+  it('asks for the outline and story bible together, in one file', async () => {
+    fetchMock.mockResolvedValue({ ok: true, blob: async () => new Blob(['x']), headers: new Headers() });
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    renderWithProviders(<ExportDraftButton projectId="p1" part="outline-bible" />);
+    expect(screen.getByTestId('export-draft-outline-bible')).toHaveTextContent('Export Outline + Story Bible');
+    fireEvent.click(screen.getByTestId('export-draft-outline-bible'));
+    expect(await screen.findByText(/outline and story bible draft is downloading/)).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/export/project/p1/draft/outline-bible');
+  });
+
   it('asks for the manuscript for the chapter list, and shows the reason when the server refuses', async () => {
     fetchMock.mockResolvedValue({ ok: false, json: async () => ({ error: { message: 'This project has no chapters with text yet.' } }) });
     renderWithProviders(<ExportDraftButton projectId="p1" part="manuscript" />);

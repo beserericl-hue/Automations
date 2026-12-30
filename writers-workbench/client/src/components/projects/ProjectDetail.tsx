@@ -755,8 +755,9 @@ function OutlineTab({ outline, storyArc, projectId, projectTitle, genreSlug, use
 
   return (
     <div className="space-y-4">
-      <div className="flex justify-end">
+      <div className="flex flex-wrap justify-end gap-2">
         <ExportDraftButton projectId={projectId} part="outline" />
+        <ExportDraftButton projectId={projectId} part="outline-bible" />
       </div>
       {/* Book-level outline overview */}
       {(outline.premise || outline.characters?.length || outline.themes?.length) && (
@@ -1480,7 +1481,8 @@ function ChaptersTab({
 
 // CR-008 B4: the bible accreted dup/variant names ("Marcus"/"Marcus Redcloud", possessives,
 // "The ..." fragments). Until the DB is deduped, collapse for display: drop junk names, and keep one
-// entry per canonical name (latest updated). Mirrors the engine's _is_junk_bible_name filter.
+// entry per canonical name (latest updated). The Word export uses the same rules (shownBibleEntries in
+// server/src/lib/draft-docx.ts): change both together. Mirrors the engine's _is_junk_bible_name filter.
 function isJunkBibleName(name: string, entryType: string): boolean {
   const n = (name || '').trim();
   if (n.length < 2) return true;
@@ -1511,7 +1513,7 @@ function dedupeBibleEntries(entries: StoryBibleEntry[]): StoryBibleEntry[] {
   return [...byKey.values()];
 }
 
-function BibleTab({ entries }: { entries: StoryBibleEntry[] | undefined; projectId: string }) {
+function BibleTab({ entries, projectId }: { entries: StoryBibleEntry[] | undefined; projectId: string }) {
   if (!entries?.length) {
     return <EmptyState message="No story bible entries yet. They are created automatically when you write chapters." />;
   }
@@ -1534,6 +1536,9 @@ function BibleTab({ entries }: { entries: StoryBibleEntry[] | undefined; project
 
   return (
     <div className="space-y-6">
+      <div className="flex justify-end">
+        <ExportDraftButton projectId={projectId} part="outline-bible" />
+      </div>
       {Object.entries(grouped).map(([type, items]) => (
         <div key={type}>
           <h3 className="text-sm font-semibold text-gray-900 dark:text-white mb-2">{typeLabels[type] || type} ({items.length})</h3>
