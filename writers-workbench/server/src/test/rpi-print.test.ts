@@ -106,7 +106,8 @@ describe('interior', () => {
     const pagesOfOne = perChapter.pageCount;
     // Four identical chapters, each starting on a recto: (pages rounded up to even) x 3 + pages.
     const even = pagesOfOne % 2 === 0 ? pagesOfOne : pagesOfOne + 1;
-    expect(r.pageCount).toBe(even * 3 + pagesOfOne);
+    // Plus the contents list, which a book of several chapters opens with: a recto and its blank verso.
+    expect(r.pageCount).toBe(2 + even * 3 + pagesOfOne);
   });
 });
 

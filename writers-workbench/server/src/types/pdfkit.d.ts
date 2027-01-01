@@ -38,6 +38,9 @@ declare module 'pdfkit' {
     fontSize(size: number): this;
     fillColor(color: string): this;
     text(text: string, x?: number, y?: number, options?: TextOptions): this;
+    widthOfString(text: string, options?: TextOptions): number;
+    heightOfString(text: string, options?: TextOptions): number;
+    currentLineHeight(includeGap?: boolean): number;
     moveDown(lines?: number): this;
     image(src: Buffer, x?: number, y?: number, options?: { width?: number; height?: number }): this;
     bufferedPageRange(): { start: number; count: number };

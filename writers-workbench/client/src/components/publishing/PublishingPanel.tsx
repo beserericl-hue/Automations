@@ -192,6 +192,8 @@ export default function PublishingPanel({ projectId, userId }: { projectId: stri
   const [bio, setBio] = useState<string | null>(null);
   const [alsoBy, setAlsoBy] = useState<string | null>(null);
   const [showHistory, setShowHistory] = useState(false);
+  const [buildingKindle, setBuildingKindle] = useState(false);
+  const [kindleMissing, setKindleMissing] = useState<string[] | null>(null);
   const [downloading, setDownloading] = useState(false);
   const [lastPackage, setLastPackage] = useState<{ blocking: number; warnings: number; volumes: number } | null>(null);
 
@@ -476,6 +478,37 @@ export default function PublishingPanel({ projectId, userId }: { projectId: stri
       addToast(err instanceof Error ? err.message : 'Download failed', 'error');
     } finally {
       setDownloading(false);
+    }
+  };
+
+  /** The whole book as a Word file for Amazon's Kindle Create, with the cover beside it. */
+  const downloadKindleCreate = async (): Promise<void> => {
+    setBuildingKindle(true);
+    setKindleMissing(null);
+    try {
+      const { data: s } = await supabase.auth.getSession();
+      const res = await fetch('/api/export/kindle-create', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${s.session?.access_token}` },
+        body: JSON.stringify({ project_id: projectId }),
+      });
+      if (!res.ok) {
+        const body = (await res.json().catch(() => null)) as { error?: string } | null;
+        addToast(body?.error || `Could not build the Kindle Create file (${res.status})`, 'error');
+        return;
+      }
+      setKindleMissing(JSON.parse(decodeURIComponent(res.headers.get('X-Kindle-Missing') || '%5B%5D')) as string[]);
+      const url = URL.createObjectURL(await res.blob());
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = /filename="([^"]+)"/.exec(res.headers.get('Content-Disposition') ?? '')?.[1] ?? 'kindle-create.zip';
+      a.click();
+      URL.revokeObjectURL(url);
+      addToast('Kindle Create file downloaded', 'success');
+    } catch (err) {
+      addToast(err instanceof Error ? err.message : 'Download failed', 'error');
+    } finally {
+      setBuildingKindle(false);
     }
   };
 
@@ -1172,6 +1205,29 @@ export default function PublishingPanel({ projectId, userId }: { projectId: stri
           One thing is not checked here: <code>epubcheck</code>, which needs Java. Run it on the .epub
           before uploading — KDP runs its own and refuses the file rather than saying what is wrong.
         </p>
+      </Section>
+
+      <Section
+        title="Kindle Create"
+        subtitle="Amazon's free app for editing how a Kindle book looks. It opens Word files, not EPUBs."
+      >
+        <button
+          data-testid="download-kindle-create"
+          onClick={() => void downloadKindleCreate()}
+          disabled={buildingKindle}
+          className="rounded-lg bg-brand-600 px-4 py-2 text-sm font-medium text-white hover:bg-brand-700 disabled:opacity-50"
+        >
+          {buildingKindle ? 'Building…' : 'Download for Kindle Create'}
+        </button>
+        <p className="text-xs text-gray-500 dark:text-gray-400">
+          The whole book in one Word file: title page, copyright, linked table of contents, every chapter and the
+          author’s note. The cover comes beside it as a picture, because Amazon asks for it separately.
+        </p>
+        {kindleMissing?.length ? (
+          <p data-testid="kindle-missing" className="text-xs text-amber-700 dark:text-amber-400">
+            Still missing: {kindleMissing.join('; ')}.
+          </p>
+        ) : null}
       </Section>
 
       {/* 5. Printed copies */}

@@ -62,8 +62,11 @@ describe('archive structure — the rules readers actually enforce', () => {
   it('keeps the spine and manifest in step', async () => {
     const { zip } = await openEpub([ch({ chapter_number: 1 }), ch({ chapter_number: 2 })]);
     const opf = await zip.file('OEBPS/content.opf')!.async('string');
-    // title page + 2 chapters in the spine; manifest adds nav and css.
-    expect((opf.match(/<itemref/g) || []).length).toBe(3);
+    // title page + contents + 2 chapters in the spine; manifest adds css.
+    expect((opf.match(/<itemref/g) || []).length).toBe(4);
+    // The contents page is read after the front matter and before the first chapter.
+    expect(opf.indexOf('<itemref idref="nav"/>')).toBeGreaterThan(opf.indexOf('<itemref idref="x0"/>'));
+    expect(opf.indexOf('<itemref idref="nav"/>')).toBeLessThan(opf.indexOf('<itemref idref="x1"/>'));
     expect((opf.match(/<item /g) || []).length).toBe(5);
   });
 

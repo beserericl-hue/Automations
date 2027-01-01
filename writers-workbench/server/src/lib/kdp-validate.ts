@@ -231,13 +231,17 @@ export async function validateEpub(epub: Buffer): Promise<ValidationResult> {
 // ---------------------------------------------------------------------------------------------
 
 export const KDP_MIN_PAGES = 24;
+/** The most pages KDP binds on any paper (black ink on white). */
 export const KDP_MAX_PAGES = 828;
+/** Cream stock is thicker, so a cream paperback stops sooner. */
+export const KDP_MAX_PAGES_CREAM = 776;
 
 export interface PrintPdfCheck {
   pdf: Buffer;
   pageCount: number;
   trimWidthIn: number;
   trimHeightIn: number;
+  paper?: string;
 }
 
 export function validatePrintPdf(c: PrintPdfCheck): ValidationResult {
@@ -275,12 +279,13 @@ export function validatePrintPdf(c: PrintPdfCheck): ValidationResult {
       message: `${pages} pages is under KDP's ${KDP_MIN_PAGES}-page minimum`,
     });
   }
-  if (pages > KDP_MAX_PAGES) {
+  const maxPages = c.paper === 'cream' ? KDP_MAX_PAGES_CREAM : KDP_MAX_PAGES;
+  if (pages > maxPages) {
     f.push({
       severity: 'error',
       code: 'TOO_MANY_PAGES',
-      message: `${pages} pages exceeds KDP's ${KDP_MAX_PAGES}-page maximum`,
-      fix: 'split into more volumes, or choose a larger trim',
+      message: `${pages} pages exceeds KDP's ${maxPages}-page maximum${c.paper === 'cream' ? ' on cream paper' : ''}`,
+      fix: `split into more volumes, or choose a larger trim${c.paper === 'cream' && pages <= KDP_MAX_PAGES ? ', or white paper' : ''}`,
     });
   }
 

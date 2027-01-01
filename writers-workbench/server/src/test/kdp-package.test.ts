@@ -253,7 +253,7 @@ describe('the package', () => {
     // And the paper stock has to reach the arithmetic — cream is thicker than white, so a wrap
     // built against the default would be narrower than the book it has to go round.
     expect(v.spineIn).toBeGreaterThan(spineWidthInches(v.pageCount, 'white'));
-    expect(v.files.some((f) => f.endsWith('-cover-wrap.png'))).toBe(true);
+    expect(v.files.some((f) => f.endsWith('-cover-wrap.pdf'))).toBe(true);
   }, 120_000);
 
   it('splits a planned multi-volume book into one folder per volume', async () => {

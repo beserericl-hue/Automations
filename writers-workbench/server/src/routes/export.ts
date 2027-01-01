@@ -6,13 +6,13 @@ import { requireAuth, requireTierFeature } from '../middleware/auth.js';
 import { ExportRequestSchema } from '../schemas.js';
 import { logger } from '../lib/logger.js';
 import { z } from 'zod';
-import { buildEpub, epubFilename, type EpubChapter } from '../lib/epub.js';
+import { buildEpub, epubFilename } from '../lib/epub.js';
 import { composeCover } from '../lib/cover.js';
-import { buildKdpPackage } from '../lib/kdp-package.js';
+import { buildKdpPackage, plannedVolumes, volumeParts } from '../lib/kdp-package.js';
+import { buildKindleCreatePackage } from '../lib/kindle-create.js';
 import { buildManuscriptDraft, buildOutlineBibleDraft, buildOutlineDraft, type DraftBibleEntry, type DraftBook, type DraftChapter } from '../lib/draft-docx.js';
 import { bookTitle, plannedBooks } from '../lib/series.js';
 import { loadBookSource } from '../lib/book-source.js';
-import { downloadCover, findCover } from '../lib/book-cover.js';
 
 export const exportRouter = Router();
 
@@ -442,53 +442,24 @@ exportRouter.post(
     >;
     const user_id = req.userId!;
     try {
-      const { data: project, error: projError } = await getSupabaseAdmin()
-        .from('writing_projects_v2')
-        .select('title, genre_slug, outline')
-        .eq('id', project_id)
-        .eq('user_id', user_id)
-        .single();
-      if (projError || !project) {
+      // The same read the KDP package and the print orders use, so the copy a reviewer reads has the
+      // same matter, the same typography and the same cover as the book that is published.
+      let source;
+      try {
+        source = await loadBookSource(project_id, user_id);
+      } catch {
+        res.status(500).json({ error: 'Failed to fetch chapters' });
+        return;
+      }
+      if (!source) {
         res.status(404).json({ error: 'Project not found' });
         return;
       }
-      // Fall back to the account's own name so a book is never filed under "Unknown Author".
-      let author_name = (author || '').trim();
-      if (!author_name) {
-        const { data: profile } = await getSupabaseAdmin()
-          .from('users_v2')
-          .select('display_name')
-          .eq('user_id', user_id)
-          .maybeSingle();
-        // `display_name`: users_v2 has no `name` column, and asking for one fails the whole query,
-        // which read as "no name" and filed the book under "Unknown Author".
-        author_name = ((profile?.display_name as string) || '').trim();
-      }
-
-      // Paged: PostgREST caps a response at 1000 rows, and a book can exceed that in theory. More
-      // importantly `data.length` is a page size, not a count — a trap this codebase has hit before.
-      const chapters: EpubChapter[] = [];
-      for (let page = 0; ; page += 1) {
-        let q = getSupabaseAdmin()
-          .from('published_content_v2')
-          .select('title, chapter_number, content_text, status')
-          .eq('project_id', project_id)
-          .eq('user_id', user_id)
-          .eq('content_type', 'chapter')
-          .is('deleted_at', null)
-          .order('chapter_number', { ascending: true })
-          .range(page * 1000, page * 1000 + 999);
-        if (only_approved) q = q.in('status', ['approved', 'published']);
-        const { data, error } = await q;
-        if (error) {
-          res.status(500).json({ error: 'Failed to fetch chapters' });
-          return;
-        }
-        chapters.push(...((data || []) as unknown as EpubChapter[]));
-        if ((data || []).length < 1000) break;
-      }
-
-      if (chapters.length === 0) {
+      const book = { ...source, author: (author || '').trim() || source.author, volumes: undefined, onlyApproved: only_approved };
+      const all = book.chapters.filter((c) => String(c.content_text ?? '').trim());
+      const planned = plannedVolumes(book, all);
+      const parts = volumeParts(book, planned, all, planned[0]);
+      if (parts.bookRows.length === 0) {
         res.status(400).json({
           error: only_approved
             ? 'No approved or published chapters found for this project'
@@ -497,39 +468,32 @@ exportRouter.post(
         return;
       }
 
-      // Cover: the project's selected art, composed into a portrait jacket with the title and
-      // author set on it. Raw square art is letterboxed by readers into the shelf tile with grey
-      // bars, and carries no words, so the shelf shows a picture rather than a book.
+      // Raw square art is letterboxed on the shelf and carries no words, so it is composed into a
+      // jacket; the art alone is the fallback, which is still better than no cover.
       let cover: { data: Buffer; ext: 'jpg' | 'png' } | null = null;
-      try {
-        const raw = await downloadCover(
-          getSupabaseAdmin(),
-          await findCover(getSupabaseAdmin(), project_id, project.outline as Record<string, unknown> | null),
-        );
-        if (raw) {
-          const composed = await composeCover({
-            art: raw,
-            title: project.title as string,
-            author: author_name,
-          });
-          // Falling back to the raw art is still better than no cover at all.
-          cover = composed ? { data: composed, ext: 'jpg' } : { data: raw, ext: 'png' };
-        }
-      } catch (err) {
-        logger.warn({ err, project_id }, 'epub: cover unavailable, exporting without one');
+      if (book.art?.length) {
+        const jacket = await composeCover({
+          art: book.art,
+          title: book.title,
+          author: book.author,
+          design: book.settings.cover_style === 'designed' ? book.design : undefined,
+        });
+        cover = jacket ? { data: jacket, ext: 'jpg' } : { data: book.art, ext: 'png' };
       }
 
       const buffer = await buildEpub({
-        title: project.title as string,
-        chapters,
+        title: book.title,
+        chapters: parts.bookRows.map((c) => ({ ...c, status: c.status ?? null })),
         markDrafts: mark_drafts,
-        author: author_name,
+        author: book.author,
         cover,
+        frontMatter: parts.matter.front,
+        backMatter: parts.matter.back,
       });
 
-      const filename = epubFilename(project.title as string);
+      const filename = epubFilename(book.title);
       logger.info(
-        { userId: user_id, project_id, chapters: chapters.length, bytes: buffer.length },
+        { userId: user_id, project_id, chapters: parts.bookRows.length, bytes: buffer.length },
         'epub export',
       );
       res.setHeader('Content-Type', 'application/epub+zip');
@@ -638,6 +602,66 @@ exportRouter.post(
       }
       logger.error({ err, userId: user_id, project_id }, 'kdp package export failed');
       res.status(500).json({ error: 'Failed to build the KDP package' });
+    }
+  },
+);
+
+const KindleCreateSchema = z.object({
+  project_id: z.string().uuid('project_id must be a valid UUID'),
+  /** One book of a series, or every book when absent. */
+  volume_index: z.number().int().min(1).max(12).nullable().optional(),
+});
+
+/**
+ * @openapi
+ * /export/kindle-create:
+ *   post:
+ *     tags: [Export]
+ *     summary: The whole book as a Word file for Kindle Create, with its cover
+ *     description: |
+ *       A zip of a .docx (title page, copyright, linked contents, every chapter, author's note and the
+ *       rest of the back matter) and the Kindle cover as a .jpg. Kindle Create opens Word files and not
+ *       EPUBs. `X-Kindle-Missing` lists anything the book still lacks, such as a cover.
+ *     security: [{ bearerAuth: [] }]
+ *     responses:
+ *       200: { description: zip download }
+ *       400: { description: Nothing to build (no chapters, or no such volume) }
+ *       404: { description: Project not found }
+ */
+exportRouter.post(
+  '/kindle-create',
+  requireAuth,
+  requireTierFeature('kdp_export'),
+  validateBody(KindleCreateSchema),
+  async (req, res) => {
+    const { project_id, volume_index } = req.body as z.infer<typeof KindleCreateSchema>;
+    const user_id = req.userId!;
+    try {
+      const source = await loadBookSource(project_id, user_id);
+      if (!source) {
+        res.status(404).json({ error: 'Project not found' });
+        return;
+      }
+      const pkg = await buildKindleCreatePackage({ ...source, onlyVolume: volume_index ?? null });
+      logger.info({ userId: user_id, project_id, bytes: pkg.zip.length, missing: pkg.missing.length }, 'kindle create export');
+      res.setHeader('Content-Type', 'application/zip');
+      res.setHeader('Content-Disposition', `attachment; filename="${pkg.filename}"`);
+      // Encoded: a header carries ASCII, and these lines have curly apostrophes.
+      res.setHeader('X-Kindle-Missing', encodeURIComponent(JSON.stringify(pkg.missing)));
+      res.setHeader('Access-Control-Expose-Headers', 'Content-Disposition, X-Kindle-Missing');
+      res.send(pkg.zip);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : '';
+      if (message === 'NO_CHAPTERS') {
+        res.status(400).json({ error: 'This project has no chapters with text yet' });
+        return;
+      }
+      if (message === 'NO_SUCH_VOLUME') {
+        res.status(400).json({ error: 'That volume is not in the current plan. Re-run the planner.' });
+        return;
+      }
+      logger.error({ err, userId: user_id, project_id }, 'kindle create export failed');
+      res.status(500).json({ error: 'Failed to build the Kindle Create file' });
     }
   },
 );
