@@ -147,3 +147,34 @@ describe('Publish tab — the missing-description blocker', () => {
     expect(within(editor).getByLabelText('Description')).toHaveValue('');
   });
 });
+
+describe('Publish tab — Kindle Create', () => {
+  it('downloads the whole book for Kindle Create and says what it still lacks', async () => {
+    // A plain object, not a Response: jsdom's Blob inside Node's Response fails on some Node versions.
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      headers: new Headers({
+        'Content-Disposition': 'attachment; filename="Book-kindle-create.zip"',
+        'X-Kindle-Missing': encodeURIComponent(JSON.stringify(['no cover yet', 'no author’s note'])),
+      }),
+      blob: async () => new Blob(['zip']),
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+    URL.createObjectURL = vi.fn(() => 'blob:x');
+    URL.revokeObjectURL = vi.fn();
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
+    try {
+      renderWithProviders(<PublishingPanel projectId="p1" userId="u1" />);
+      fireEvent.click(await screen.findByTestId('download-kindle-create'));
+      expect(await screen.findByTestId('kindle-missing')).toHaveTextContent('Still missing: no cover yet; no author’s note.');
+      const [url, init] = fetchMock.mock.calls[0] as unknown as [string, { body: string }];
+      expect(url).toBe('/api/export/kindle-create');
+      expect(JSON.parse(init.body)).toEqual({ project_id: 'p1' });
+      expect((click.mock.contexts[0] as HTMLAnchorElement).download).toBe('Book-kindle-create.zip');
+    } finally {
+      click.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+});

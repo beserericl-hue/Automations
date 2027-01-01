@@ -581,8 +581,12 @@ export async function composeCoverWrap(opts: CoverWrapOptions): Promise<CoverWra
     // the raw art here produced a paperback whose front carried no title, while the ebook of the
     // same book did. Falling back to the art is better than no cover, but it is a fallback.
     const jacket = await composeCover({ art, title, author, seriesLine: opts.seriesLine, reserveFrame: !!opts.design });
+    // The jacket is 1:1.6. Filling a wider page (7x10) cuts its top and bottom off, which pushes the
+    // title up against the frame, so a designed jacket is fitted whole on its own ground instead. A
+    // 6x9 loses too little to matter, and a photograph has to reach the edges.
+    const whole = !!(jacket && opts.design) && L.panelWIn / L.panelHIn > 0.68;
     const artBuf = await sharp(jacket ?? art)
-      .resize(frontW, px(L.panelHIn), { fit: 'cover' })
+      .resize(frontW, px(L.panelHIn), whole ? { fit: 'contain', background: BG } : { fit: 'cover' })
       .toBuffer();
 
     // Back-cover text, set as glyph outlines for the same reason the front is: no system fonts.

@@ -17,6 +17,8 @@
  * between three books and the same book printed three times.
  */
 
+import { headingOfBlock } from './book-text.js';
+
 export type MatterKind =
   | 'half-title'
   | 'title'
@@ -33,7 +35,7 @@ export type MatterKind =
 export interface MatterBlock {
   text: string;
   /** How this line is set. `centre` is the default for front matter. */
-  style?: 'centre' | 'left' | 'small' | 'italic' | 'title' | 'author' | 'rule';
+  style?: 'centre' | 'left' | 'small' | 'italic' | 'title' | 'author' | 'rule' | 'h2' | 'h3' | 'bullet';
 }
 
 export interface MatterSection {
@@ -243,6 +245,36 @@ export function frontMatter(o: BookMatterOptions): MatterSection[] {
 }
 
 /**
+ * The author's own text as blocks: paragraphs, `## ` and `### ` headings, and `- ` list items. An
+ * author's note long enough to have sections is written with them, and they used to print as typed.
+ */
+export function matterBlocks(text: string): MatterBlock[] {
+  const out: MatterBlock[] = [];
+  for (const raw of text.split(/\n\s*\n/)) {
+    let para: string[] = [];
+    const flush = (): void => {
+      if (para.length) out.push({ text: para.join('\n'), style: 'left' });
+      para = [];
+    };
+    for (const line of raw.split('\n')) {
+      const t = line.trim();
+      if (!t) continue;
+      const h = headingOfBlock(t);
+      const item = /^[-•]\s+(\S.*)$/.exec(t);
+      if (h) {
+        flush();
+        out.push({ text: h.text, style: h.level <= 2 ? 'h2' : 'h3' });
+      } else if (item) {
+        flush();
+        out.push({ text: item[1], style: 'bullet' });
+      } else para.push(t);
+    }
+    flush();
+  }
+  return out;
+}
+
+/**
  * The back matter.
  *
  * The author's note matters more than usual for a book built on documented history: it is where the
@@ -251,12 +283,7 @@ export function frontMatter(o: BookMatterOptions): MatterSection[] {
  */
 export function backMatter(o: BookMatterOptions): MatterSection[] {
   const sections: MatterSection[] = [];
-  const para = (s: string): MatterBlock[] =>
-    s
-      .split(/\n\s*\n/)
-      .map((p) => p.trim())
-      .filter(Boolean)
-      .map((p) => ({ text: p, style: 'left' as const }));
+  const para = matterBlocks;
 
   if (o.authorsNote?.trim()) {
     sections.push({

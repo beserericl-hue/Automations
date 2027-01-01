@@ -13,6 +13,8 @@
  *    and a generated interior never quite agree.
  *  - **Fonts must be embedded.** pdfkit embeds the TTF it is given, which is why the body face
  *    ships with the server rather than being named and hoped for.
+ *  - **The copyright page is the back of the title page**, and the contents list follows the front
+ *    matter with the page numbers the finished book really has.
  *  - **Page numbers and running heads belong on the body, not on front matter**, and never on a
  *    blank or a chapter opener.
  *
@@ -22,6 +24,7 @@
  */
 
 import { isBlockClose, isBlockOpen, type BlockStyle } from './html-prose.js';
+import { headingOfBlock, inlineRuns } from './book-text.js';
 import { readFileSync } from 'fs';
 import { dirname, join } from 'path';
 import { fileURLToPath } from 'url';
@@ -110,9 +113,9 @@ function loadFont(file: string): Buffer {
   throw new Error(`font not found: ${file}`);
 }
 
-/** Plain manuscript prose -> paragraphs and scene breaks. */
-export function paragraphsOf(text: string): { kind: 'p' | 'break'; text: string; block?: BlockStyle }[] {
-  const out: { kind: 'p' | 'break'; text: string; block?: BlockStyle }[] = [];
+/** Plain manuscript prose -> paragraphs, scene breaks and section headings. */
+export function paragraphsOf(text: string): { kind: 'p' | 'break' | 'heading'; text: string; block?: BlockStyle }[] {
+  const out: { kind: 'p' | 'break' | 'heading'; text: string; block?: BlockStyle }[] = [];
   let inBlock: BlockStyle | null = null;
   for (const raw of (text || '').split(/\n\s*\n/)) {
     const block = raw.trim();
@@ -127,15 +130,27 @@ export function paragraphsOf(text: string): { kind: 'p' | 'break'; text: string;
       inBlock = null;
       continue;
     }
-    if (SCENE_BREAK.test(block)) out.push({ kind: 'break', text: '' });
+    const heading = headingOfBlock(block);
+    if (heading) out.push({ kind: 'heading', text: heading.text });
+    else if (SCENE_BREAK.test(block)) out.push({ kind: 'break', text: '' });
     else out.push({ kind: 'p', text: block.replace(/\s*\n\s*/g, ' '), ...(inBlock ? { block: inBlock } : {}) });
   }
   return out;
 }
 
-/** Strip the inline markers the manuscript uses; pdfkit has no inline styling in flowed text. */
+/** The words without their inline marks, for text that is set in one face throughout. */
 function plain(s: string): string {
-  return s.replace(/\*(\S|\S[^*\n]*\S)\*/g, '$1');
+  return inlineRuns(s)
+    .map((r) => r.text)
+    .join('');
+}
+
+interface StyledWord {
+  /** One word can change face inside itself: `*Mahsquallen*,` is italic up to the comma. */
+  pieces: { text: string; font: string; width: number }[];
+  width: number;
+  /** False after a dash or hyphen, where a line may break but no space is printed. */
+  spaced: boolean;
 }
 
 export async function buildPrintPdf(opts: PrintPdfOptions): Promise<PrintPdfResult> {
@@ -162,7 +177,9 @@ export async function buildPrintPdf(opts: PrintPdfOptions): Promise<PrintPdfResu
 
   const { default: PDFDocument } = await import('pdfkit');
   const serif = loadFont('EBGaramond-Variable.ttf');
-  const sans = loadFont('Raleway-Variable.ttf');
+  // A fixed weight: pdfkit sets a variable font at its default, and Raleway's default is Thin — a
+  // hairline that all but vanishes in print.
+  const sans = loadFont('Raleway-Medium.ttf');
 
   const doc = new PDFDocument({
     size: [fullW, fullH],
@@ -172,6 +189,8 @@ export async function buildPrintPdf(opts: PrintPdfOptions): Promise<PrintPdfResu
     info: { Title: opts.title, Author: opts.author },
   });
   doc.registerFont('body', serif);
+  doc.registerFont('italic', loadFont('EBGaramond-Italic.ttf'));
+  doc.registerFont('bold', loadFont('EBGaramond-SemiBold.ttf'));
   doc.registerFont('display', sans);
   doc.registerFont('typewriter', loadFont('CourierPrime-Regular.ttf'));
 
@@ -251,24 +270,144 @@ export async function buildPrintPdf(opts: PrintPdfOptions): Promise<PrintPdfResu
     return isRecto() ? insideM : outsideM;
   }
 
+  const widths = new Map<string, number>();
+  function widthOf(font: string, size: number, text: string): number {
+    const key = `${font}|${size}|${text}`;
+    let w = widths.get(key);
+    if (w === undefined) {
+      w = doc.font(font).fontSize(size).widthOfString(text);
+      widths.set(key, w);
+    }
+    return w;
+  }
+
+  /**
+   * A paragraph that mixes faces. pdfkit sets flowed text in one font, which is how the paperback
+   * lost every italic in the manuscript, so a paragraph with marks in it is broken into lines here.
+   * Starts at the current y and leaves doc.y beneath its last line, turning pages as it goes.
+   */
+  function flowMixed(
+    text: string,
+    o: { size: number; width: number; align: string; lineGap: number; base?: string; left?: number; indent?: number },
+  ): void {
+    const base = o.base ?? 'body';
+    const left = o.left ?? 0;
+    const words: StyledWord[] = [];
+    let open = false; // the next piece joins the word before it
+    let spaced = false;
+    for (const run of inlineRuns(text.replace(/\s+/g, ' '))) {
+      // The sans and typewriter faces have no italic here, so a marked word in them stays upright.
+      const font = base === 'body' || base === 'italic'
+        ? run.bold ? 'bold' : (run.italic ?? false) !== (base === 'italic') ? 'italic' : 'body'
+        : base;
+      // A line may break at a space, and after a dash between two words (where no space is printed).
+      const marked = run.text.split(/ /).map((w) => w.split(/(?<=[\p{L}\p{N}][—–-])(?=[\p{L}\p{N}])/u));
+      const parts = marked.flatMap((w, i) => [...(i ? [{ gap: true, text: '' }] : []), ...w.map((text, j) => ({ gap: false, breaks: j > 0, text }))]);
+      for (const { gap, text: part, ...rest } of parts) {
+        if (gap) {
+          open = false;
+          spaced = true;
+          continue;
+        }
+        if (!part) continue;
+        if ('breaks' in rest && rest.breaks) {
+          open = false;
+          spaced = false;
+        }
+        const piece = { text: part, font, width: widthOf(font, o.size, part) };
+        const word = open ? words[words.length - 1] : undefined;
+        if (word) {
+          word.pieces.push(piece);
+          word.width += piece.width;
+        } else {
+          words.push({ pieces: [piece], width: piece.width, spaced });
+          open = true;
+        }
+      }
+    }
+    const space = widthOf(base, o.size, ' ');
+    const lineHeight = doc.font(base).fontSize(o.size).currentLineHeight(true);
+    for (let i = 0, lineNo = 0; i < words.length; lineNo += 1) {
+      const inset = lineNo === 0 ? (o.indent ?? 0) : 0;
+      const room = o.width - inset;
+      let natural = words[i].width;
+      let gaps = 0;
+      let end = i + 1;
+      for (; end < words.length; end += 1) {
+        const next = words[end].width + (words[end].spaced ? space : 0);
+        if (natural + next > room) break;
+        natural += next;
+        if (words[end].spaced) gaps += 1;
+      }
+      if (doc.y + lineHeight > fullH - botM) newPage();
+      bodyPages.add(physical);
+      const stretch = o.align === 'justify' && end < words.length && gaps ? (room - natural) / gaps : 0;
+      const shiftX = o.align === 'center' ? (room - natural) / 2 : o.align === 'right' ? room - natural : 0;
+      let x = textLeft() + left + inset + shiftX;
+      const y = doc.y;
+      for (let w = i; w < end; w += 1) {
+        if (w > i && words[w].spaced) x += space + stretch;
+        for (const piece of words[w].pieces) {
+          doc.font(piece.font).fontSize(o.size).text(piece.text, x, y, { lineBreak: false });
+          x += piece.width;
+        }
+      }
+      doc.y = y + lineHeight + o.lineGap;
+      i = end;
+    }
+    doc.font('body').fontSize(bodySize);
+  }
+
   // ---- front matter -------------------------------------------------------------------------
   for (const section of opts.front ?? []) {
-    newRecto();
-    let y = topM + pageH * 0.14;
+    // The copyright page goes on the back of the title page, where a reader and a librarian look.
+    if (section.kind === 'copyright' && isRecto()) newPage();
+    else newRecto();
+    let y = topM + pageH * (section.kind === 'copyright' ? 0.42 : 0.14);
     for (const b of section.blocks) {
       const style = b.style ?? 'centre';
       const size = style === 'title' ? 26 : style === 'author' ? 15 : style === 'small' ? 8.5 : bodySize;
-      doc.font(style === 'title' || style === 'author' ? 'display' : 'body').fontSize(size);
+      doc.font(style === 'title' || style === 'author' ? 'display' : style === 'italic' ? 'italic' : 'body').fontSize(size);
       const align = style === 'left' ? 'left' : 'center';
       doc.text(plain(b.text), textLeft(), y, { width: textW, align });
       y = doc.y + (style === 'title' ? 24 : style === 'small' ? 7 : 12);
     }
   }
 
+  // ---- contents -----------------------------------------------------------------------------
+  // Set now, so its own pages are counted, and given its page numbers at the end, when every opener's
+  // page is known.
+  const openerPage = new Map<string, number>();
+  const tocRows: { key: string; page: number; y: number }[] = [];
+  const entries = [
+    ...chapters.map((c, i) => ({ key: `c${i}`, number: c.number, title: (c.title || (c.number === 0 ? 'Prologue' : `Chapter ${c.number ?? i + 1}`)).trim() })),
+    ...(opts.back ?? []).flatMap((b, i) => (b.inToc && b.heading ? [{ key: `b${i}`, number: null, title: b.heading }] : [])),
+  ];
+  if (chapters.length > 1) {
+    newRecto();
+    doc.font('display').fontSize(14).fillColor('#000');
+    doc.text('Contents', textLeft(), topM + pageH * 0.06, { width: textW, align: 'center' });
+    doc.y += 22;
+    const numberW = 28;
+    const titleW = textW - numberW - 40;
+    for (const e of entries) {
+      doc.font('body').fontSize(bodySize);
+      const h = doc.heightOfString(plain(e.title), { width: titleW });
+      if (doc.y + h > fullH - botM) newPage();
+      const y = doc.y;
+      const numbered = e.number != null && e.number !== 0 && e.number !== 999;
+      if (numbered) doc.text(String(e.number), textLeft(), y, { lineBreak: false });
+      doc.text(plain(e.title), textLeft() + numberW, y, { width: titleW });
+      tocRows.push({ key: e.key, page: physical, y });
+      doc.y = y + h + 7;
+    }
+  }
+
   // ---- chapters -----------------------------------------------------------------------------
   const chapterStarts: { page: number; title: string }[] = [];
-  for (const ch of chapters) {
+  for (const [chIndex, ch] of chapters.entries()) {
     newRecto();
+    openerPage.set(`c${chIndex}`, physical);
     const label =
       ch.number === 0 ? 'Prologue' : ch.number == null ? '' : `Chapter ${ch.number}`;
     const title = (ch.title || label).trim();
@@ -285,7 +424,9 @@ export async function buildPrintPdf(opts: PrintPdfOptions): Promise<PrintPdfResu
     }
     doc.font('display').fontSize(15).fillColor('#000');
     doc.text(title, textLeft(), y, { width: textW, align: 'center' });
-    y = doc.y + 26;
+    // The text starts a clear space below its title; every block after this one follows doc.y.
+    doc.y += 26;
+    y = 0;
 
     doc.font('body').fontSize(bodySize).fillColor('#000');
     let first = true;
@@ -302,15 +443,36 @@ export async function buildPrintPdf(opts: PrintPdfOptions): Promise<PrintPdfResu
         first = true;
         continue;
       }
+      if (block.kind === 'heading') {
+        // Never the last thing on a page: a heading keeps at least three lines of its section with it.
+        if (doc.y > fullH - botM - leading * 6) newPage();
+        else doc.moveDown(1.1);
+        doc.font('display').fontSize(bodySize * 0.95);
+        doc.text(plain(block.text), textLeft(), doc.y, { width: textW, align: 'center' });
+        doc.font('body').fontSize(bodySize);
+        doc.moveDown(0.8);
+        bodyPages.add(physical);
+        first = true;
+        y = 0;
+        continue;
+      }
       if (block.block) {
         // A styled block: its own face, size, alignment, indent and line spacing. Serif and sans are the
-        // book's faces; typewriter is Courier Prime. Handwriting and italics have no matching face in the
-        // print file, so they print in the serif.
+        // book's faces; typewriter is Courier Prime. Handwriting has no matching face in the print
+        // file, so it prints in the serif.
         const b = block.block;
         const size = (bodySize * b.size) / 100;
         const indent = b.indent * size;
-        doc.font(b.font === 'sans' ? 'display' : b.font === 'typewriter' ? 'typewriter' : 'body').fontSize(size);
+        const face = b.font === 'sans' ? 'display' : b.font === 'typewriter' ? 'typewriter' : b.italic ? 'italic' : 'body';
+        doc.font(face).fontSize(size);
         doc.moveDown(0.5);
+        if (block.text.includes('*')) {
+          flowMixed(block.text, { size, base: face, left: indent, width: textW - indent, align: b.align, lineGap: size * b.spacing - size });
+          doc.y += size * 0.4;
+          first = true;
+          y = 0;
+          continue;
+        }
         doc.text(plain(block.text), textLeft() + indent, y === topM ? topM : doc.y, {
           width: textW - indent,
           align: b.align,
@@ -323,7 +485,13 @@ export async function buildPrintPdf(opts: PrintPdfOptions): Promise<PrintPdfResu
         y = 0;
         continue;
       }
-      doc.text(plain(block.text), textLeft(), y === topM ? topM : doc.y, {
+      if (block.text.includes('*')) {
+        flowMixed(block.text, { size: bodySize, width: textW, align: 'justify', indent: first ? 0 : bodySize * 1.2, lineGap: leading - bodySize });
+        first = false;
+        y = 0;
+        continue;
+      }
+      doc.text(block.text, textLeft(), y === topM ? topM : doc.y, {
         width: textW,
         align: 'justify',
         indent: first ? 0 : bodySize * 1.2,
@@ -338,33 +506,43 @@ export async function buildPrintPdf(opts: PrintPdfOptions): Promise<PrintPdfResu
   }
 
   // ---- back matter --------------------------------------------------------------------------
-  for (const section of opts.back ?? []) {
+  for (const [i, section] of (opts.back ?? []).entries()) {
     newRecto();
-    let y = topM + pageH * 0.18;
+    openerPage.set(`b${i}`, physical);
+    doc.y = topM + pageH * 0.18;
     if (section.heading) {
-      doc.font('display').fontSize(14).text(section.heading, textLeft(), y, {
-        width: textW,
-        align: 'center',
-      });
-      y = doc.y + 20;
+      doc.font('display').fontSize(14).fillColor('#000').text(section.heading, textLeft(), doc.y, { width: textW, align: 'center' });
+      doc.y += 20;
     }
-    doc.font('body').fontSize(bodySize).fillColor('#000');
     for (const b of section.blocks) {
-      const align = b.style === 'centre' ? 'center' : 'left';
-      doc.text(plain(b.text), textLeft(), y, {
-        width: textW,
-        align,
+      const isHeading = b.style === 'h2' || b.style === 'h3';
+      if (isHeading) {
+        if (doc.y > fullH - botM - leading * 6) newPage();
+        else doc.y += b.style === 'h2' ? 12 : 6;
+      }
+      const inset = b.style === 'bullet' ? bodySize * 1.3 : 0;
+      if (inset) {
+        if (doc.y + leading > fullH - botM) newPage();
+        const y = doc.y;
+        doc.font('body').fontSize(bodySize).text('•', textLeft(), y, { lineBreak: false });
+        doc.y = y;
+      }
+      flowMixed(b.text, {
+        size: b.style === 'h2' ? bodySize * 1.15 : bodySize,
+        base: b.style === 'h2' ? 'display' : b.style === 'h3' ? 'bold' : b.style === 'italic' ? 'italic' : 'body',
+        left: inset,
+        width: textW - inset,
+        align: b.style === 'centre' || b.style === 'title' || b.style === 'author' ? 'center' : 'left',
         lineGap: leading - bodySize,
       });
-      y = doc.y + 10;
-      bodyPages.add(physical);
+      doc.y += isHeading ? 4 : b.style === 'bullet' ? 5 : 8;
     }
   }
 
   // ---- running heads and folios ---------------------------------------------------------------
   // Added last, over the finished pages, because only now is it known which pages carry body text
   // and which are blanks or openers.
-  const openers = new Set(chapterStarts.map((c) => c.page));
+  const openers = new Set([...chapterStarts.map((c) => c.page), ...openerPage.values()]);
   const range = doc.bufferedPageRange();
   // Headers and folios sit OUTSIDE the text block, above the top margin and below the bottom one.
   // pdfkit paginates whenever text crosses a margin, so writing a folio there adds a page — and
@@ -399,6 +577,14 @@ export async function buildPrintPdf(opts: PrintPdfOptions): Promise<PrintPdfResu
     });
     doc.page.margins.top = savedTop;
     doc.page.margins.bottom = savedBottom;
+  }
+
+  for (const row of tocRows) {
+    doc.switchToPage(row.page - 1);
+    const text = String(openerPage.get(row.key) ?? '');
+    doc.font('body').fontSize(bodySize).fillColor('#000');
+    const left = row.page % 2 === 1 ? insideM : outsideM;
+    doc.text(text, left + textW - doc.widthOfString(text), row.y, { lineBreak: false });
   }
 
   // Re-read the count AFTER the numbering pass rather than trusting the earlier snapshot.

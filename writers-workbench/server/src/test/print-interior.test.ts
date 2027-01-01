@@ -118,3 +118,28 @@ describe('prose conversion', () => {
     expect(paragraphsOf('One.\n\n   \n\nTwo.')).toHaveLength(2);
   });
 });
+
+describe('contents and the front of the book', () => {
+  it('adds a contents list to a book of chapters, and none to a single one', async () => {
+    const one = await buildPrintPdf({ title: 'T', author: 'A', chapters: chapters(1) });
+    const noToc = one.pageCount;
+    const two = await buildPrintPdf({ title: 'T', author: 'A', chapters: [...chapters(1), { number: 1, title: 'B', text: 'Short.' }] });
+    // Contents recto + blank verso, then chapter two on its own recto.
+    expect(two.pageCount).toBeGreaterThanOrEqual(noToc + 3);
+    expect(two.pageCount).toBe(pagesInTree(two.pdf));
+  }, 60_000);
+
+  it('prints the copyright page on the back of the title page', async () => {
+    const m = bookMatter({ title: 'T', author: 'A' });
+    const with_ = await buildPrintPdf({ title: 'T', author: 'A', chapters: chapters(1), front: m.front });
+    const without = await buildPrintPdf({ title: 'T', author: 'A', chapters: chapters(1) });
+    // half title, blank, title, copyright: four pages, not six.
+    expect(with_.pageCount - without.pageCount).toBe(4);
+  }, 60_000);
+
+  it('embeds an italic face when the prose has italics', async () => {
+    const r = await buildPrintPdf({ title: 'T', author: 'A', chapters: [{ number: 1, title: 'B', text: 'The word *oldest* there.\n\n' + prose(3) }] });
+    expect(r.pdf.toString('latin1')).toContain('Italic');
+    expect(r.pageCount).toBe(pagesInTree(r.pdf));
+  }, 60_000);
+});

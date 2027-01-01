@@ -20,6 +20,7 @@
  */
 
 import { blockCss, isBlockClose, isBlockOpen } from './html-prose.js';
+import { headingOfBlock, inlineRuns } from './book-text.js';
 import JSZip from 'jszip';
 import type { MatterSection } from './bookmatter.js';
 
@@ -57,6 +58,7 @@ p.first::first-letter { font-size: 1.6em; line-height: 1; }
 .fb p, p.fbp { text-indent: 0; text-align: inherit; margin: 0 0 0.6em; font-size: inherit; }
 .fb p:last-child { margin-bottom: 0; }
 .dinkus { text-indent: 0; text-align: center; margin: 1.2em 0; color: #666; letter-spacing: 0.5em; }
+.sec { font-size: 1.05em; font-weight: normal; text-align: center; margin: 1.8em 0 1em; page-break-after: avoid; }
 .draft { color: #999; font-size: 0.8em; font-style: italic; text-indent: 0; margin-bottom: 1em; }
 nav ol { list-style: none; padding-left: 0; line-height: 1.9; }
 .title-page { text-align: center; margin-top: 25%; }
@@ -65,6 +67,10 @@ nav ol { list-style: none; padding-left: 0; line-height: 1.9; }
 .matter { margin-top: 12%; }
 .matter p { text-indent: 0; text-align: left; margin: 0 0 0.8em; }
 .matter h1 { text-align: center; font-size: 1.3em; font-weight: normal; margin-bottom: 1.4em; }
+.matter h2 { font-size: 1.15em; text-align: left; margin: 1.8em 0 0.6em; page-break-after: avoid; }
+.matter h3 { font-size: 1em; text-align: left; margin: 1.4em 0 0.4em; page-break-after: avoid; }
+.matter ul { margin: 0 0 0.8em; padding-left: 1.3em; }
+.matter li { margin: 0 0 0.5em; }
 .m-title { font-size: 2em; text-align: center; margin-bottom: 0.4em; }
 .m-author { font-size: 1.2em; text-align: center; letter-spacing: 0.06em; margin: 1.2em 0; }
 .m-centre { text-align: center; }
@@ -77,6 +83,13 @@ function esc(s: string): string {
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;');
+}
+
+/** Escaped FIRST, marked up SECOND: `**bold**` and `*italic*` to tags. */
+function inlineXhtml(text: string): string {
+  return inlineRuns(text)
+    .map((r) => (r.bold ? `<strong>${esc(r.text)}</strong>` : r.italic ? `<em>${esc(r.text)}</em>` : esc(r.text)))
+    .join('');
 }
 
 /** Plain manuscript prose -> XHTML paragraphs. Exported for tests: this is where the bodies are buried. */
@@ -105,11 +118,13 @@ export function proseToXhtml(text: string): string {
       first = true; // the paragraph after a break opens a new scene
       continue;
     }
-    // Escape BEFORE adding markup, or prose containing & or < produces invalid XHTML.
-    let body = esc(block).replace(/\n/g, ' ');
-    // The content must not start or end with whitespace, or arithmetic and stray asterisks
-    // ("5 * 3 and 2 * 4") are silently turned into italics spanning half a sentence.
-    body = body.replace(/\*(\S|\S[^*\n]*\S)\*/g, '<em>$1</em>');
+    const heading = headingOfBlock(block);
+    if (heading) {
+      out.push(`<h2 class="sec">${inlineXhtml(heading.text)}</h2>`);
+      first = true;
+      continue;
+    }
+    const body = inlineXhtml(block.replace(/\n/g, ' '));
     out.push(`<p${first && !inBlock ? ' class="first"' : inBlock ? ' class="fbp"' : ''}>${body}</p>`);
     first = false;
   }
@@ -135,12 +150,20 @@ function xhtmlDoc(title: string, body: string, isNav = false): string {
  * so both formats read the one structure.
  */
 function matterDoc(section: MatterSection): string {
-  const body = section.blocks
-    .map((b) => {
-      const cls = b.style && b.style !== 'left' ? ` class="m-${b.style}"` : '';
-      return `<p${cls}>${esc(b.text).replace(/\n/g, '<br/>')}</p>`;
-    })
-    .join('\n');
+  const html: string[] = [];
+  let list = false;
+  for (const b of section.blocks) {
+    const text = inlineXhtml(b.text).replace(/\n/g, '<br/>');
+    if ((b.style === 'bullet') !== list) {
+      html.push(list ? '</ul>' : '<ul>');
+      list = !list;
+    }
+    if (b.style === 'bullet') html.push(`<li>${text}</li>`);
+    else if (b.style === 'h2' || b.style === 'h3') html.push(`<${b.style}>${text}</${b.style}>`);
+    else html.push(`<p${b.style && b.style !== 'left' ? ` class="m-${b.style}"` : ''}>${text}</p>`);
+  }
+  if (list) html.push('</ul>');
+  const body = html.join('\n');
   const heading = section.heading ? `<h1>${esc(section.heading)}</h1>\n` : '';
   return `<div class="matter matter-${section.kind}">\n${heading}${body}\n</div>`;
 }
@@ -255,7 +278,11 @@ export async function buildEpub(opts: EpubOptions): Promise<Buffer> {
       : []),
     ...docs.map((d, i) => `<item id="x${i}" href="${d.name}" media-type="application/xhtml+xml"/>`),
   ].join('\n');
-  const spine = docs.map((_, i) => `<itemref idref="x${i}"/>`).join('\n');
+  // The contents page is a page of the book, after the front matter, as well as the reader's menu.
+  const firstChapter = docs.findIndex((d) => d.name.startsWith('ch'));
+  const spine = docs
+    .map((_, i) => `${i === firstChapter ? '<itemref idref="nav"/>\n' : ''}<itemref idref="x${i}"/>`)
+    .join('\n');
 
   const opf =
     '<?xml version="1.0" encoding="utf-8"?>\n' +

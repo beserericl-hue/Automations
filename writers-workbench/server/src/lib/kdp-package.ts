@@ -17,6 +17,8 @@
 
 import type { DesignSpec, DesignChoice } from './cover-design.js';
 import JSZip from 'jszip';
+import { curlyQuotes } from './book-text.js';
+import { outsidePdf } from './cover-pdf.js';
 import { bookLabel, bookMatter, seriesLine, volumeTitle, type VolumeInfo } from './bookmatter.js';
 import { buildPrintPdf, gutterInches, TRIM_SIZES, type PrintChapter } from './print-pdf.js';
 import {
@@ -205,6 +207,8 @@ export interface VolumeParts {
   label: string;
   fullTitle: string;
   rows: PackageChapter[];
+  /** `rows` with printed quotation marks: what the book files set. The audiobook reads `rows`. */
+  bookRows: PackageChapter[];
   printChapters: PrintChapter[];
   matter: ReturnType<typeof bookMatter>;
   marketing: Marketing | null;
@@ -244,6 +248,14 @@ function nextBookExcerpt(
     chapterTitle: String(first.title ?? '').trim(),
     text: first.content_text,
   };
+}
+
+/** Paragraph by paragraph, so a quotation left open in one cannot flip the next; style fences are data, not prose. */
+function curlyBody(text: string): string {
+  return text
+    .split(/(\n\s*\n)/)
+    .map((p) => (/^\s*:::/.test(p) ? p : curlyQuotes(p)))
+    .join('');
 }
 
 export function volumeParts(
@@ -291,7 +303,7 @@ export function volumeParts(
   // The bio printed in the book is the author's approved one. The copywriter's version is a
   // suggestion for Author Central; it is not allowed to become a fact on the back cover.
   const bio = opts.authorBio.trim() || String(marketing?.author_bio ?? '').trim();
-  const matter = bookMatter({
+  const plainMatter = bookMatter({
     title: opts.title,
     author: opts.author,
     publisher: opts.settings.publisher || undefined,
@@ -308,12 +320,21 @@ export function volumeParts(
     volume,
     fiction: true,
   });
+  const curled = <T extends { heading: string; blocks: { text: string }[] }>(list: T[]): T[] =>
+    list.map((m) => ({ ...m, heading: curlyQuotes(m.heading), blocks: m.blocks.map((b) => ({ ...b, text: curlyQuotes(b.text) })) }));
+  const matter = { ...plainMatter, front: curled(plainMatter.front), back: curled(plainMatter.back) };
+  const bookRows = rows.map((c) => ({
+    ...c,
+    title: c.title == null ? c.title : curlyQuotes(c.title),
+    content_text: c.content_text == null ? c.content_text : curlyBody(c.content_text),
+  }));
   return {
     volume,
     label,
     fullTitle: volumeTitle(opts.title, volume),
     rows,
-    printChapters: rows.map((c) => ({ number: c.chapter_number, title: c.title, text: c.content_text })),
+    bookRows,
+    printChapters: bookRows.map((c) => ({ number: c.chapter_number, title: c.title, text: c.content_text })),
     matter,
     marketing,
     isbn,
@@ -406,7 +427,7 @@ export async function buildKdpPackage(opts: BuildPackageOptions): Promise<Packag
       errors.push(`${label}: no chapters with text in this volume`);
       continue;
     }
-    const rows = parts.rows;
+    const rows = parts.bookRows;
 
     const interior = await buildInterior({
       title: opts.title,
@@ -427,6 +448,7 @@ export async function buildKdpPackage(opts: BuildPackageOptions): Promise<Packag
       pageCount: interior.pageCount,
       trimWidthIn: trim.w,
       trimHeightIn: trim.h,
+      paper,
     });
     findings.push(interiorCheck);
     report.push(formatFindings('Paperback interior', interiorCheck), '');
@@ -451,8 +473,10 @@ export async function buildKdpPackage(opts: BuildPackageOptions): Promise<Packag
       });
       if (wrap) {
         spineIn = wrap.spineIn;
-        dir.file(`${slug(fullTitle)}-cover-wrap.png`, wrap.png);
-        files.push(`${label}/${slug(fullTitle)}-cover-wrap.png`);
+        // KDP takes an uploaded cover only as a PDF; PNG is for its own Cover Creator.
+        const wrapPdf = await outsidePdf(wrap.png, { widthIn: wrap.widthIn, heightIn: wrap.heightIn, edgeIn: 0.125 });
+        dir.file(`${slug(fullTitle)}-cover-wrap.pdf`, wrapPdf);
+        files.push(`${label}/${slug(fullTitle)}-cover-wrap.pdf`);
         const wrapCheck = validateCoverWrap({
           widthIn: wrap.widthIn,
           heightIn: wrap.heightIn,
@@ -567,7 +591,7 @@ export async function buildKdpPackage(opts: BuildPackageOptions): Promise<Packag
       '',
       'Each volume folder holds:',
       '  *-interior-<trim>.pdf    the paperback interior. Upload as the manuscript.',
-      '  *-cover-wrap.png         back + spine + front at 300dpi with bleed. Upload as the cover.',
+      '  *-cover-wrap.pdf         back + spine + front at 300dpi with bleed. Upload as the cover.',
       '  *.epub                   the Kindle edition.',
       '  *-ebook-cover.*          the Kindle cover (1600x2560).',
       '  kdp-listing.txt          the listing copy, field by field, to paste into the KDP form.',

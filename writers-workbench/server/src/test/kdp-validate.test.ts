@@ -117,6 +117,14 @@ describe('print interior', () => {
     expect(codes(v)).toContain('TRIM_MISMATCH');
   }, 60_000);
 
+  it('stops a cream paperback at 776 pages and points to white paper', () => {
+    const check = (paper: string) =>
+      validatePrintPdf({ pdf: Buffer.from('%PDF-1.3'), pageCount: 800, trimWidthIn: 7, trimHeightIn: 10, paper });
+    expect(codes(check('cream'))).toContain('TOO_MANY_PAGES');
+    expect(check('cream').findings.find((f) => f.code === 'TOO_MANY_PAGES')!.fix).toContain('white paper');
+    expect(codes(check('white'))).not.toContain('TOO_MANY_PAGES');
+  });
+
   it('enforces the 828-page ceiling', () => {
     const v = validatePrintPdf({
       pdf: Buffer.from('%PDF-1.3'), pageCount: 900, trimWidthIn: 6, trimHeightIn: 9,
