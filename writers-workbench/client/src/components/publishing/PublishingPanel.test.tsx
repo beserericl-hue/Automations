@@ -150,9 +150,15 @@ describe('Publish tab — the missing-description blocker', () => {
 
 describe('Publish tab — Kindle Create', () => {
   it('downloads the whole book for Kindle Create and says what it still lacks', async () => {
-    const fetchMock = vi.fn(async () => new Response(new Blob(['zip']), {
+    // A plain object, not a Response: jsdom's Blob inside Node's Response fails on some Node versions.
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
       status: 200,
-      headers: { 'Content-Disposition': 'attachment; filename="Book-kindle-create.zip"', 'X-Kindle-Missing': encodeURIComponent(JSON.stringify(['no cover yet', 'no author’s note'])) },
+      headers: new Headers({
+        'Content-Disposition': 'attachment; filename="Book-kindle-create.zip"',
+        'X-Kindle-Missing': encodeURIComponent(JSON.stringify(['no cover yet', 'no author’s note'])),
+      }),
+      blob: async () => new Blob(['zip']),
     }));
     vi.stubGlobal('fetch', fetchMock);
     URL.createObjectURL = vi.fn(() => 'blob:x');
