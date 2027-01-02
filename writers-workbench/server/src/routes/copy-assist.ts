@@ -367,7 +367,8 @@ const AssistSchema = z
     volume_index: z.number().int().min(1).max(12).nullable().optional(),
     mode: z.enum(['draft', 'revise']).default('draft'),
     instruction: z.string().trim().max(1000).optional(),
-    current: z.string().max(20000).optional(),
+    // The author's note has no limit; this is only what the model can hand back whole in one answer.
+    current: z.string().max(50_000, 'That text is too long to revise in one go. Revise it a section at a time.').optional(),
   })
   .refine((b) => b.mode === 'draft' || (b.instruction?.trim() && b.current?.trim()), {
     message: 'A revision needs the current text and what to change.',

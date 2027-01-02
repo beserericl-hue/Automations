@@ -13,6 +13,11 @@ vi.mock('../../lib/api', async (importOriginal) => ({
   apiFetch: vi.fn(),
 }));
 vi.mock('./PrintCopies', () => ({ default: () => null }));
+vi.mock('./PrintedPages', () => ({
+  default: ({ text, label, onClose }: { text: string; label: string; onClose: () => void }) => (
+    <div data-testid="printed"><p>{label}</p><p>{text}</p><button onClick={onClose}>Close pages</button></div>
+  ),
+}));
 const mockFetch = vi.mocked(apiFetch);
 
 const SETTINGS = {
@@ -176,5 +181,45 @@ describe('Publish tab — Kindle Create', () => {
       click.mockRestore();
       vi.unstubAllGlobals();
     }
+  });
+});
+
+describe("Publish tab: the author's note", () => {
+  const withState = (state: object) => {
+    const base = mockFetch.getMockImplementation()!;
+    mockFetch.mockImplementation(async (p, o) => {
+      if (String(p) === '/api/publishing/project/p1') return { success: true, data: { ...STATE, ...state } } as never;
+      if (String(p) === '/api/copy-assist/project/p1/copy') {
+        const fields = { ...COPY.assist.fields, authors_note: { ...COPY.assist.fields.authors_note, limit: null } };
+        return { success: true, data: { ...COPY, assist: { ...COPY.assist, fields } } } as never;
+      }
+      return base(p, o);
+    });
+  };
+
+  it('has no limit, whatever its length', async () => {
+    withState({ settings: { ...SETTINGS, authors_note: 'word '.repeat(4000) } });
+    renderWithProviders(<PublishingPanel projectId="p1" userId="u1" />);
+    expect(await screen.findByTestId('count-authors_note')).toHaveTextContent(/^4,000 words$/);
+    expect(screen.queryByText(/over the limit/)).toBeNull();
+  });
+
+  it('opens what is on the screen as printed pages, before it is saved', async () => {
+    withState({});
+    renderWithProviders(<PublishingPanel projectId="p1" userId="u1" />);
+    const open = await screen.findByTestId('preview-authors_note');
+    expect(open).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("Author's note"), { target: { value: '## Names' } });
+    fireEvent.click(open);
+    expect(screen.getByTestId('printed')).toHaveTextContent('## Names');
+    fireEvent.click(screen.getByText('Close pages'));
+    expect(screen.queryByTestId('printed')).toBeNull();
+  });
+
+  it('says the cover is designed, not missing, when the app draws it', async () => {
+    withState({ settings: { ...SETTINGS, cover_style: 'designed' } });
+    renderWithProviders(<PublishingPanel projectId="p1" userId="u1" />);
+    expect(await screen.findByText(/cover designed/)).toBeInTheDocument();
+    expect(screen.queryByText(/no cover art/)).toBeNull();
   });
 });

@@ -33,7 +33,8 @@ import { searchArchives } from '../lib/image-archives.js';
 import { bookTitle, seriesName, seriesView } from '../lib/series.js';
 import { findCover } from '../lib/book-cover.js';
 import { loadBookSource } from '../lib/book-source.js';
-import { buildDesignedCovers, CoverDesignError } from '../lib/cover-design-build.js';
+import { buildDesignedCovers, coverInputsKey, CoverDesignError, type CoverFormat } from '../lib/cover-design-build.js';
+import { buildMatterPreview } from '../lib/kdp-package.js';
 import { normalizeOutline } from '../lib/outline-schema.js';
 
 export const publishingRouter = Router();
@@ -200,7 +201,8 @@ const SettingsSchema = z.object({
   dedication: z.string().max(2000).optional(),
   epigraph: z.string().max(2000).optional(),
   epigraph_attribution: z.string().max(300).optional(),
-  authors_note: z.string().max(20000).optional(),
+  // No limit: it is the author's own book. (The request body limit is the only ceiling.)
+  authors_note: z.string().optional(),
   acknowledgements: z.string().max(20000).optional(),
   body_size: z.number().min(9).max(14).optional(),
   breaks: z.array(z.number().int().min(0)).max(11).nullable().optional(),
@@ -871,9 +873,11 @@ export function assessReadiness(facts: ReadinessFacts): ReadinessVerdict {
   if (!facts.authorName.trim()) {
     blockers.push('author name — the copyright line, the cover and the KDP listing all need it');
   }
-  if (!facts.hasCoverArt) {
+  // A designed cover is drawn by the app, so there is no picture in the gallery to find.
+  const designed = settings.cover_style === 'designed';
+  if (!facts.hasCoverArt && !designed) {
     blockers.push('no cover art — both the paperback wrap and the ebook cover are built from it');
-  } else if (facts.coverChosen === false) {
+  } else if (facts.coverChosen === false && !designed) {
     gaps.push('cover not chosen — the newest cover picture is used; choose one under Cover');
   }
   if (!facts.authorBio.trim()) {
@@ -1309,17 +1313,32 @@ interface StoredCoverPreview {
   notes: string[];
   design: unknown;
   created_at: string;
+  /** Paperback: the file KDP takes. Absent on covers kept before this existed. */
+  kdp_pdf?: string | null;
+  /** What it was drawn from (coverInputsKey), to know when it is out of date. */
+  inputs?: string;
 }
 
-async function signCover(path: string): Promise<string> {
-  const signed = await getSupabaseAdmin().storage.from('cover-images').createSignedUrl(path, 3600);
+/** `downloadAs` makes the link save under that name instead of opening in the browser. */
+async function signCover(path: string, downloadAs?: string): Promise<string> {
+  const signed = await getSupabaseAdmin().storage.from('cover-images').createSignedUrl(path, 3600, downloadAs ? { download: downloadAs } : undefined);
   if (signed.error || !signed.data?.signedUrl) throw new Error('could not sign the cover file');
   return signed.data.signedUrl;
 }
 
 /** The screen's shape of a stored preview: the same files, with fresh one-hour links. */
-async function signCoverPreview(format: string, volume: number, p: StoredCoverPreview) {
+async function signCoverPreview(format: string, volume: number, p: StoredCoverPreview, title: string, outdated: boolean) {
+  const name = `${title.replace(/[^A-Za-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'book'}${volume > 1 ? `-book-${volume}` : ''}`;
+  // The file to hand KDP: the wrap as a PDF for the paperback, the front as a JPEG for Kindle.
+  const upload =
+    format === 'paperback' && p.kdp_pdf
+      ? { url: await signCover(p.kdp_pdf, `${name}-KDP-paperback-cover.pdf`), kind: 'pdf' }
+      : format === 'ebook'
+        ? { url: await signCover(p.front.path, `${name}-Kindle-cover.jpg`), kind: 'jpg' }
+        : null;
   return {
+    upload,
+    outdated,
     format,
     volume,
     front: { url: await signCover(p.front.path), width_px: p.front.width_px, height_px: p.front.height_px },
@@ -1339,6 +1358,45 @@ async function loadProjectOutline(projectId: string, userId: string): Promise<Ou
   return (data?.outline as Outline | null | undefined) ?? null;
 }
 
+const MatterPreviewSchema = z.object({
+  field: z.enum(['authors_note', 'acknowledgements']),
+  /** The text on the screen, saved or not. */
+  text: z.string().trim().min(1),
+});
+
+/**
+ * @openapi
+ * /publishing/project/{projectId}/matter-preview:
+ *   post:
+ *     tags: [Publishing]
+ *     summary: The author's note or acknowledgements as the printed pages (PDF)
+ *     description: Set by the same code as the paperback interior, at the book's trim and type size. Nothing is saved.
+ *     security: [{ bearerAuth: [] }]
+ */
+publishingRouter.post('/project/:projectId/matter-preview', validateBody(MatterPreviewSchema), async (req, res) => {
+  try {
+    const project = await loadProject(req, res);
+    if (!project) return;
+    const { field, text } = req.body as z.infer<typeof MatterPreviewSchema>;
+    const settings = publishingOf(project.outline);
+    const { data: author } = await getSupabaseAdmin().from('author_profiles_v2').select('pen_name').eq('user_id', req.userId!).maybeSingle();
+    const known = Object.values(settings.cover_previews as Record<string, StoredCoverPreview>).find((p) => p?.page_count)?.page_count;
+    const made = await buildMatterPreview({
+      field,
+      text,
+      title: project.title,
+      author: String(author?.pen_name ?? ''),
+      trim: settings.trim,
+      bodySize: settings.body_size,
+      estimatedPages: known ?? undefined,
+    });
+    res.type('application/pdf').send(made.pdf);
+  } catch (err) {
+    logger.error({ err }, 'matter preview failed');
+    res.status(500).json({ success: false, error: { code: 'PREVIEW_FAILED', message: 'The pages could not be drawn.' } });
+  }
+});
+
 /** The last cover designed for a format and book, so a reload shows it rather than an empty box. */
 publishingRouter.get('/project/:projectId/cover-design', async (req, res) => {
   try {
@@ -1347,7 +1405,13 @@ publishingRouter.get('/project/:projectId/cover-design', async (req, res) => {
     const format = String(req.query.format ?? '');
     const volume = Number(req.query.volume ?? 1) || 1;
     const stored = publishingOf(project.outline).cover_previews?.[`${format}-${volume}`] as StoredCoverPreview | undefined;
-    res.json({ success: true, data: stored ? await signCoverPreview(format, volume, stored) : null });
+    if (!stored) {
+      res.json({ success: true, data: null });
+      return;
+    }
+    const source = await loadBookSource(project.id, req.userId!, { withArt: false });
+    const now = source && coverInputsKey(source, format as CoverFormat, volume, source.settings.cover_look, source.settings.cover_design);
+    res.json({ success: true, data: await signCoverPreview(format, volume, stored, project.title, !now || now !== stored.inputs) });
   } catch (err) {
     logger.error({ err }, 'cover preview lookup failed');
     res.json({ success: true, data: null });
@@ -1380,13 +1444,17 @@ publishingRouter.post('/project/:projectId/cover-design', validateBody(CoverDesi
   try {
     const project = await loadProject(req, res);
     if (!project) return;
-    const { format, volume, look, ...choice } = req.body as z.infer<typeof CoverDesignSchema>;
+    const { format, volume, look: askedLook, ...asked } = req.body as z.infer<typeof CoverDesignSchema>;
     const source = await loadBookSource(project.id, req.userId!, { withArt: false });
     if (!source) {
       res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Project not found.' } });
       return;
     }
-    const built = await buildDesignedCovers(source, project.genre_slug, format, volume, look ?? source.settings.cover_look ?? 'simple', choice);
+    // With no direction in the request, the one the author saved.
+    const choice = Object.keys(asked).length ? asked : source.settings.cover_design ?? {};
+    const look = askedLook ?? source.settings.cover_look ?? 'simple';
+    const inputs = coverInputsKey(source, format, volume, look, choice);
+    const built = await buildDesignedCovers(source, project.genre_slug, format, volume, look, choice);
     const supabase = getSupabaseAdmin();
     const dir = `designed/${project.id}`;
     const stamp = Date.now();
@@ -1407,6 +1475,8 @@ publishingRouter.post('/project/:projectId/cover-design', validateBody(CoverDesi
       notes: built.notes,
       design: built.design,
       created_at: new Date().toISOString(),
+      kdp_pdf: built.printPdf ? await put(`${base}-kdp.pdf`, built.printPdf, 'application/pdf') : null,
+      inputs,
     };
     // Remember it, so the screen shows this cover again after a reload. The outline is read fresh:
     // the build took a while and the settings may have been saved meanwhile.
@@ -1416,7 +1486,7 @@ publishingRouter.post('/project/:projectId/cover-design', validateBody(CoverDesi
       (fresh as Outline)._publishing = { ...pub, cover_previews: { ...(pub.cover_previews ?? {}), [`${format}-${volume}`]: stored } };
       await saveOutline(project.id, req.userId!, fresh);
     }
-    res.json({ success: true, data: await signCoverPreview(format, volume, stored) });
+    res.json({ success: true, data: await signCoverPreview(format, volume, stored, project.title, false) });
   } catch (err) {
     if (err instanceof CoverDesignError) {
       res.status(400).json({ success: false, error: { code: err.code, message: err.message } });

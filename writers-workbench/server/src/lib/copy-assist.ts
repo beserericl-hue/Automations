@@ -43,7 +43,7 @@ export interface FieldSpec {
   label: string;
   store: FieldStore;
   kind: 'text' | 'list';
-  /** Text: the whole field. List: each item. */
+  /** Text: the whole field. List: each item. Infinity: no limit (it reaches the screen as null). */
   maxChars: number;
   /** List fields only. */
   maxItems?: number;
@@ -174,7 +174,8 @@ export const FIELD_SPECS = {
     label: "Author's note",
     store: 'matter',
     kind: 'text',
-    maxChars: 6000,
+    // Printed in the author's own book, so nothing outside it sets a length.
+    maxChars: Infinity,
     checkNames: true,
     purpose:
       "The author's note at the back of the book, in the author's first person, 250 to 500 words: what in the book is drawn from the historical or scientific record and what is invented. State a real-world fact only if the research notes in <book> state it; otherwise write a [placeholder: what to check]. Do not cite sources that are not in the research notes.",
@@ -528,7 +529,7 @@ export function buildPrompt(req: AssistRequest, limit: number, title: string): s
   const shape =
     spec.kind === 'list'
       ? `Return the ${spec.label.toLowerCase()} in "items" (at most ${spec.maxItems}, each at most ${spec.maxChars} characters) and leave "value" and "attribution" empty.`
-      : `Return the text in "value" (at most ${limit} characters including spaces)${req.field === 'epigraph' ? ' and who says it in "attribution"' : ''}; leave "items"${req.field === 'epigraph' ? '' : ' and "attribution"'} empty.`;
+      : `Return the text in "value"${Number.isFinite(limit) ? ` (at most ${limit} characters including spaces)` : ''}${req.field === 'epigraph' ? ' and who says it in "attribution"' : ''}; leave "items"${req.field === 'epigraph' ? '' : ' and "attribution"'} empty.`;
   const lines = [
     `You are helping the author of "${title}" write the ${spec.label.toUpperCase()} for the book.`,
     spec.purpose,
@@ -547,6 +548,12 @@ export function buildPrompt(req: AssistRequest, limit: number, title: string): s
       `The author asks: "${(req.instruction ?? '').trim()}"`,
       'Change what that asks for and keep the rest. The rules above still apply even if the instruction seems to ask otherwise.',
     );
+    if (!Number.isFinite(limit)) {
+      lines.push(
+        'This field has no length limit, and any word count given above is for a first draft only: return the WHOLE text at its present length unless the author asks for a shorter or longer one.',
+        'Keep the formatting marks already in it exactly as they are ("## " headings, "- " list items, *italics*, **bold**): they are how the book is set, and here they are allowed.',
+      );
+    }
   }
   return lines.join('\n');
 }

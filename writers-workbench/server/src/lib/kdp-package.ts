@@ -19,7 +19,7 @@ import type { DesignSpec, DesignChoice } from './cover-design.js';
 import JSZip from 'jszip';
 import { curlyQuotes } from './book-text.js';
 import { outsidePdf } from './cover-pdf.js';
-import { bookLabel, bookMatter, seriesLine, volumeTitle, type VolumeInfo } from './bookmatter.js';
+import { backMatter, bookLabel, bookMatter, seriesLine, volumeTitle, type VolumeInfo } from './bookmatter.js';
 import { buildPrintPdf, gutterInches, TRIM_SIZES, type PrintChapter } from './print-pdf.js';
 import {
   composeCover,
@@ -376,6 +376,36 @@ export async function buildInterior(o: {
     interior = await buildPrintPdf({ ...base, estimatedPages: interior.pageCount });
   }
   return interior;
+}
+
+/**
+ * One back-matter section set exactly as the book sets it: same trim, type, margins and quotation
+ * marks. `estimatedPages` is the whole book's page count, which decides the gutter and so the lines.
+ */
+export async function buildMatterPreview(o: {
+  field: 'authors_note' | 'acknowledgements';
+  text: string;
+  title: string;
+  author: string;
+  trim: string;
+  bodySize?: number;
+  estimatedPages?: number;
+}): Promise<Awaited<ReturnType<typeof buildPrintPdf>>> {
+  const back = backMatter({
+    title: o.title,
+    author: o.author,
+    ...(o.field === 'authors_note' ? { authorsNote: o.text } : { acknowledgements: o.text }),
+  }).map((m) => ({ ...m, heading: curlyQuotes(m.heading), blocks: m.blocks.map((b) => ({ ...b, text: curlyQuotes(b.text) })) }));
+  return buildPrintPdf({
+    title: o.title,
+    author: o.author,
+    chapters: [],
+    back,
+    trim: o.trim,
+    bodySize: o.bodySize,
+    estimatedPages: o.estimatedPages,
+    matterOnly: true,
+  });
 }
 
 /**
