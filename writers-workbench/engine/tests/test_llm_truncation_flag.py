@@ -81,3 +81,28 @@ def test_a_response_is_not_truncated_by_default() -> None:
     from writer_engine.llm.router import LLMResponse
 
     assert LLMResponse(text="x").truncated is False
+
+
+@pytest.mark.parametrize(("max_tokens", "streamed"), [(12_288, False), (24_576, True)])
+def test_a_large_budget_streams_without_being_asked(
+    monkeypatch: pytest.MonkeyPatch, max_tokens: int, streamed: bool
+) -> None:
+    """The SDK refuses a non-streaming call this large, so the doubled retry after a truncated reply
+    failed before it was sent. A long chapter's Q/A then ended with no report."""
+    adapter = _adapter(monkeypatch, _Msg("{}", "end_turn"))
+    used: list[str] = []
+
+    class _Stream:
+        async def __aenter__(self) -> _Stream:
+            used.append("stream")
+            return self
+
+        async def __aexit__(self, *_a: Any) -> None:
+            return None
+
+        async def get_final_message(self) -> _Msg:
+            return _Msg("{}", "end_turn")
+
+    monkeypatch.setattr(adapter._client.messages, "stream", lambda **_kw: _Stream())
+    asyncio.run(adapter.complete(model="m", system=None, prompt="p", max_tokens=max_tokens))
+    assert bool(used) is streamed

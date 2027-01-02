@@ -15,6 +15,9 @@ from .router import LLMResponse
 logger = get_logger("llm.anthropic")
 
 
+STREAM_ABOVE_TOKENS = 16_000
+
+
 class AnthropicAdapter:
     """Thin async Anthropic adapter. Caches the ``system`` block when ``cache_system=True``."""
 
@@ -77,6 +80,10 @@ class AnthropicAdapter:
         # Streaming is required for large outputs (a full-novel outline needs >16k tokens, which the
         # non-streaming API refuses as "may take >10 minutes"). Stream accumulates the whole message
         # so the caller still gets one LLMResponse, and it never truncates mid-JSON.
+        # A large budget streams even when the caller did not ask. The SDK refuses a non-streaming call
+        # above ~21k max_tokens before sending it, so the doubled retry after a truncated answer
+        # (12,288 -> 24,576) could never succeed: every long chapter's Q/A ended there.
+        stream = stream or max_tokens > STREAM_ABOVE_TOKENS
         try:
             if stream:
                 async with self._client.messages.stream(**kwargs) as s:  # type: ignore[call-overload]

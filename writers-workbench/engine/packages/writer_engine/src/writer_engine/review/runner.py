@@ -30,9 +30,9 @@ from writer_engine.telemetry.logging import get_logger
 
 logger = get_logger("review")
 
-MAX_DRAFT_CHARS = 60_000
-"""About 10k words — comfortably a long chapter. A lens judging the first 10k words of a 30k-word
-chapter would miss the end, so the caller should review sub-chapters separately above this."""
+MAX_DRAFT_CHARS = 170_000
+"""About 30k words. It was 60,000, and no caller ever split a longer chapter: a 19,000-word one was
+judged on its first half without a word about it. The longest chapter in use is 123,000."""
 
 SEVERITIES = ("high", "medium", "low")
 
