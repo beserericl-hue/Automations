@@ -3191,6 +3191,7 @@ async def _persist_qa_artifacts(
             .eq("project_id", str(project_id))
             .eq("content_type", "chapter")
             .eq("chapter_number", cnum)
+            .is_("deleted_at", None)
             .limit(1)
             .execute()
         )
@@ -3244,6 +3245,11 @@ async def _persist_qa_artifacts(
                 .eq("id", str(project_id))
                 .execute()
             )
+        if not rows:
+            return {
+                "persisted": False,
+                "error": f"there is no chapter {cnum} in this project to save the report on",
+            }
         return {"qa_report_checks": len(qa_report["checks"]), "drift_characters": len(new_chars)}
     except Exception as exc:  # noqa: BLE001 - merges stored outline JSON of mixed vintage; any failure is returned as persisted=False and logged
         logger.warning("qa.persist_failed", error=str(exc)[:200])
@@ -3291,6 +3297,8 @@ async def _op_qa(payload: dict) -> dict:
             "findings": [],
             "character_consistency": name_check,
             "note": "craft-QA JSON could not be parsed",
+            # Said as a failure, or the screen reports a finished check and shows nothing.
+            "persist": {"persisted": False, "error": "the checker's answer could not be read"},
         }
     scores = qa.model_dump(mode="json")
     findings = scores.pop("findings", [])
@@ -3350,6 +3358,7 @@ async def _persist_review_report(payload: dict, report: dict) -> dict | None:
             .eq("project_id", str(project_id))
             .eq("content_type", "chapter")
             .eq("chapter_number", cnum)
+            .is_("deleted_at", None)
             .limit(1)
             .execute()
         )
@@ -3537,7 +3546,10 @@ async def _op_rewrite(payload: dict) -> dict:
 
 
 async def _load_persisted_chapter(project_id: str, chapter_number: int) -> str:
-    """Read a chapter's persisted text from published_content_v2 (for the repair op)."""
+    """A chapter's saved text, for Q/A, review, repair and the next chapter's context.
+
+    A deleted chapter keeps its number, so without the ``deleted_at`` filter this could return the one
+    in the Trash: Q/A then scored that text, and the report never reached the chapter on screen."""
     from writer_engine.config import get_settings
 
     settings = get_settings()
@@ -3552,6 +3564,7 @@ async def _load_persisted_chapter(project_id: str, chapter_number: int) -> str:
         .eq("project_id", project_id)
         .eq("content_type", "chapter")
         .eq("chapter_number", chapter_number)
+        .is_("deleted_at", None)
         .limit(1)
         .execute()
     )
@@ -3734,6 +3747,7 @@ async def _record_repair(payload: dict, record: dict, drift: DriftReport | None)
             .eq("project_id", str(project_id))
             .eq("content_type", "chapter")
             .eq("chapter_number", _coerce_chapter_number(payload.get("chapter_number"), 0))
+            .is_("deleted_at", None)
             .limit(1)
             .execute()
         )
