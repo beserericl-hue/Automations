@@ -6,12 +6,14 @@
  * The picture is the designed art (see cover-design.ts), never a generated image.
  */
 
+import { createHash } from 'node:crypto';
 import { composeCover, composeCoverWrap, EBOOK_COVER_H, EBOOK_COVER_W, type WrapLayout } from './cover.js';
 import { isbn13Digits } from './barcode.js';
 import { designedArt, resolveDesign, EMBLEM_LABELS, COLOR_SCHEMES, type DesignChoice, type DesignSpec } from './cover-design.js';
 import { buildInterior, plannedVolumes, volumeParts, wrapTitling } from './kdp-package.js';
 import { TRIM_SIZES } from './print-pdf.js';
 import { validateCoverWrap } from './kdp-validate.js';
+import { outsidePdf } from './cover-pdf.js';
 import { EDITIONS, RPI_MAX_PAGES, RPI_MIN_PAGES, coverGeometry, rpiPageCount } from './rpi-print.js';
 import type { BookSource } from './book-source.js';
 
@@ -30,12 +32,49 @@ export interface DesignedCovers {
   format: CoverFormat;
   front: { buffer: Buffer; mime: string; ext: string; widthPx: number; heightPx: number };
   wrap?: { buffer: Buffer; mime: string; ext: string; widthIn: number; heightIn: number; spineIn: number; spineCarriesText: boolean; dpi: number };
+  /** Paperback: the wrap as the one-page PDF KDP takes. It refuses a PNG. */
+  printPdf?: Buffer;
   pageCount?: number;
   isbn: string | null;
   /** Things the author should know: no ISBN yet, spine too thin for type, a finding from the check. */
   notes: string[];
   /** What was drawn, so the screen can say it. */
   design: { emblem: string; emblem_label: string; scheme: string; scheme_label: string; accent: string };
+}
+
+export type CoverSettingsChoice = DesignChoice & { spine_pct?: number };
+
+/** The same direction always reads the same: blanks dropped, defaults spelled out, keys in one order. */
+function normalChoice(c: CoverSettingsChoice | undefined): Record<string, unknown> {
+  const o: Record<string, unknown> = { variant: 0, spine_pct: 55 };
+  for (const [k, v] of Object.entries(c ?? {})) if (v !== undefined && v !== null && v !== '') o[k] = v;
+  return Object.fromEntries(Object.entries(o).sort(([a], [b]) => a.localeCompare(b)));
+}
+
+/**
+ * Everything a drawn cover depends on, as one short key. A cover kept for the screen carries the key
+ * it was drawn with; once the text, the trim, the back-cover copy or the design changes, the keys
+ * differ and the kept cover (and above all its spine width) is out of date.
+ */
+export function coverInputsKey(
+  source: BookSource,
+  format: CoverFormat,
+  volume: number,
+  look: 'simple' | 'rich' | undefined,
+  choice: CoverSettingsChoice | undefined,
+): string {
+  const s = source.settings as unknown as Record<string, unknown>;
+  const used = ['trim', 'paper', 'body_size', 'publisher', 'isbns', 'isbns_hardcover', 'dedication', 'epigraph', 'epigraph_attribution', 'authors_note', 'acknowledgements'];
+  const h = createHash('sha1');
+  h.update(
+    JSON.stringify([
+      format, volume, look ?? 'simple', normalChoice(choice),
+      source.title, source.author, source.authorBio, source.genreSlug ?? null, source.series ?? null, source.copy ?? null, source.alsoBy ?? null,
+      source.volumes ?? null, source.marketing ?? null, used.map((k) => s[k] ?? null),
+    ]),
+  );
+  for (const c of source.chapters) h.update(JSON.stringify([c.chapter_number, c.title, c.content_text]));
+  return h.digest('hex');
 }
 
 function describe(d: DesignSpec): DesignedCovers['design'] {
@@ -171,8 +210,11 @@ export async function buildDesignedCovers(
     });
     for (const f of check.findings) notes.push(f.message);
   }
+  // KDP takes a paperback cover only as a PDF: back, spine and front on one page, with the bleed.
+  const printPdf = hard ? undefined : await outsidePdf(wrap.png, { widthIn: wrap.widthIn, heightIn: wrap.heightIn, edgeIn: 0.125 });
   return {
     format,
+    printPdf,
     front: { buffer: front, mime: 'image/png', ext: 'png', widthPx: fw, heightPx: fh },
     wrap: { buffer: wrap.png, mime: 'image/png', ext: 'png', widthIn: wrap.widthIn, heightIn: wrap.heightIn, spineIn: wrap.spineIn, spineCarriesText: wrap.spineCarriesText, dpi: wrap.dpi },
     pageCount,

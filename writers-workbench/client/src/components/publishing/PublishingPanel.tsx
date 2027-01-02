@@ -16,7 +16,7 @@
  * All of it is stored on the project. Nothing here lives only in this tab.
  */
 
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiFetch, type ApiEnvelope } from '../../lib/api';
@@ -27,6 +27,7 @@ import PrintCopies from './PrintCopies';
 import AudiobookPanel from './AudiobookPanel';
 import SeriesPanel, { type SeriesView } from './SeriesPanel';
 import CoverDesigner from './CoverDesigner';
+import PrintedPages from './PrintedPages';
 import CoverChooser, { type CoverOption } from './CoverChooser';
 import AiField, { assistErrorMessage, useFieldHistory, useSavedCopy, type AssistResult } from './AiField';
 import { ApiError } from '../../lib/api';
@@ -195,6 +196,8 @@ export default function PublishingPanel({ projectId, userId }: { projectId: stri
   const [buildingKindle, setBuildingKindle] = useState(false);
   const [kindleMissing, setKindleMissing] = useState<string[] | null>(null);
   const [downloading, setDownloading] = useState(false);
+  const [printed, setPrinted] = useState<'authors_note' | 'acknowledgements' | null>(null);
+  const closePrinted = useCallback(() => setPrinted(null), []);
   const [lastPackage, setLastPackage] = useState<{ blocking: number; warnings: number; volumes: number } | null>(null);
 
   useEffect(() => {
@@ -237,6 +240,8 @@ export default function PublishingPanel({ projectId, userId }: { projectId: stri
     onSuccess: (saved) => {
       setSettings(saved);
       void queryClient.invalidateQueries({ queryKey: stateKey });
+      // The cover depends on the trim, the paper and the page count: have it checked again.
+      void queryClient.invalidateQueries({ queryKey: ['cover-design', projectId] });
       void queryClient.invalidateQueries({ queryKey: ['publishing-readiness', projectId] });
       addToast('Saved', 'success');
     },
@@ -326,6 +331,7 @@ export default function PublishingPanel({ projectId, userId }: { projectId: stri
     onSuccess: () => {
       setEdit(null);
       void queryClient.invalidateQueries({ queryKey: stateKey });
+      void queryClient.invalidateQueries({ queryKey: ['cover-design', projectId] });
       void queryClient.invalidateQueries({ queryKey: ['copy-assist', projectId] });
       void queryClient.invalidateQueries({ queryKey: ['publishing-readiness', projectId] });
       addToast('Listing copy saved', 'success');
@@ -569,7 +575,13 @@ export default function PublishingPanel({ projectId, userId }: { projectId: stri
           ) : null}
           <p className="mt-2 text-xs text-gray-500 dark:text-gray-400">
             {data.chapters.total} chapters · {data.chapters.approved} approved ·{' '}
-            {data.cover_art ? 'cover art selected' : 'no cover art'} ·{' '}
+            {coverStyle === 'designed' ? 'cover designed' : data.cover_art ? 'cover art selected' : 'no cover art'}
+            {coverStyle === 'designed' || data.cover_art ? (
+              <>
+                {' '}(<a href="#book-cover" className="text-brand-600 underline dark:text-brand-300">see it</a>)
+              </>
+            ) : null}{' '}
+            ·{' '}
             {data.author.pen_name || 'no author name'}
           </p>
         </div>
@@ -687,6 +699,7 @@ export default function PublishingPanel({ projectId, userId }: { projectId: stri
 
       {/* Cover: which picture, for the whole book and for each book of a series */}
       <Section
+        id="book-cover"
         title="Cover"
         subtitle="Which picture the book is printed with. Every picture you generate lands in the Art gallery; choose the one that is the cover."
       >
@@ -1093,6 +1106,7 @@ export default function PublishingPanel({ projectId, userId }: { projectId: stri
               assist={assist}
               history={history}
               placeholder={key === 'why_this_book' ? data.author.profile_why_this_book || undefined : undefined}
+              onPreview={key === 'authors_note' || key === 'acknowledgements' ? () => setPrinted(key) : undefined}
             />
             {key === 'epigraph' ? (
               <Field label="Epigraph attribution">
@@ -1235,6 +1249,16 @@ export default function PublishingPanel({ projectId, userId }: { projectId: stri
 
       {/* 6. The audiobook */}
       <AudiobookPanel projectId={projectId} volumeCount={volumeCount} />
+
+      {printed ? (
+        <PrintedPages
+          projectId={projectId}
+          field={printed}
+          label={MATTER_FIELDS.find((f) => f.key === printed)!.label}
+          text={settings[printed]}
+          onClose={closePrinted}
+        />
+      ) : null}
     </div>
   );
 }

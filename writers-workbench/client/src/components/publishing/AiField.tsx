@@ -21,8 +21,8 @@ import { useToast } from '../../contexts/ToastContext';
 export interface FieldInfo {
   label: string;
   kind: 'text' | 'list';
-  /** Text: the whole field. List: each item. */
-  limit: number;
+  /** Text: the whole field. List: each item. Null: the field has no limit. */
+  limit: number | null;
   max_items: number | null;
   free: boolean;
 }
@@ -46,7 +46,7 @@ export interface AssistResult {
   items: string[];
   attribution?: string;
   chars: number;
-  limit: number;
+  limit: number | null;
   over_limit: boolean;
   warnings: string[];
   credits_charged: number;
@@ -115,11 +115,15 @@ export function countOf(value: string, info: FieldInfo): { text: string; over: b
     const items = value.split('\n').map((s) => s.trim()).filter(Boolean);
     const longest = Math.max(0, ...items.map((s) => s.length));
     const tooMany = info.max_items !== null && items.length > info.max_items;
-    const tooLong = longest > info.limit;
+    const tooLong = info.limit !== null && longest > info.limit;
     return {
       text: `${items.length}${info.max_items ? ` of ${info.max_items}` : ''}${items.length ? ` · longest ${longest}/${info.limit}` : ''}`,
       over: tooMany || tooLong,
     };
+  }
+  if (info.limit === null) {
+    const words = value.split(/\s+/).filter(Boolean).length;
+    return { text: value.trim() ? `${words.toLocaleString()} word${words === 1 ? '' : 's'}` : '', over: false };
   }
   return { text: `${value.length.toLocaleString()} / ${info.limit.toLocaleString()}`, over: value.length > info.limit };
 }
@@ -139,9 +143,11 @@ interface Props {
   assist: AssistInfo | undefined;
   history: FieldHistory;
   placeholder?: string;
+  /** Opens the text as its printed pages. Shown as an icon beside the field. */
+  onPreview?: () => void;
 }
 
-export default function AiField({ projectId, volumeIndex, field, label, hint, value, onChange, onApplied, rows = 3, assist, history, placeholder }: Props) {
+export default function AiField({ projectId, volumeIndex, field, label, hint, value, onChange, onApplied, rows = 3, assist, history, placeholder, onPreview }: Props) {
   const { addToast } = useToast();
   const info = assist?.fields[field];
   const [busy, setBusy] = useState<'draft' | 'revise' | 'humanize' | 'research' | null>(null);
@@ -205,6 +211,10 @@ export default function AiField({ projectId, volumeIndex, field, label, hint, va
     const to = el && el.selectionStart !== el.selectionEnd ? (el.selectionEnd ?? value.length) : value.length;
     const passage = value.slice(from, to);
     if (!passage.trim()) return;
+    if (passage.length > 20_000) {
+      addToast('That is too long for the humanizer in one go. Select a part of the text and humanize that.', 'info');
+      return;
+    }
     setBusy('humanize');
     try {
       const res = await apiFetch<ApiEnvelope<{ text?: string; changed?: boolean; skipped?: string; credits_charged?: number; credits_remaining?: number }>>(
@@ -279,12 +289,29 @@ export default function AiField({ projectId, volumeIndex, field, label, hint, va
         <label htmlFor={`f-${field}`} className="block text-sm font-medium text-gray-700 dark:text-gray-300">
           {label}
         </label>
-        {count ? (
-          <span data-testid={`count-${field}`} className={`text-[11px] ${count.over ? 'font-semibold text-red-600 dark:text-red-400' : 'text-gray-400'}`}>
-            {count.text}
-            {count.over ? ' · over the limit' : ''}
-          </span>
-        ) : null}
+        <span className="flex items-center gap-3">
+          {count ? (
+            <span data-testid={`count-${field}`} className={`text-[11px] ${count.over ? 'font-semibold text-red-600 dark:text-red-400' : 'text-gray-400'}`}>
+              {count.text}
+              {count.over ? ' · over the limit' : ''}
+            </span>
+          ) : null}
+          {onPreview ? (
+            <button
+              type="button"
+              data-testid={`preview-${field}`}
+              onClick={onPreview}
+              disabled={!value.trim()}
+              title="See these pages as they will be printed"
+              className="inline-flex items-center gap-1.5 rounded-md border border-brand-300 px-2 py-1 text-xs font-medium text-brand-700 hover:bg-brand-50 disabled:opacity-50 dark:border-brand-700 dark:text-brand-300 dark:hover:bg-brand-950/40"
+            >
+              <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" className="h-4 w-4">
+                <path d="M12 6.5C10 5 7 4.5 3 4.5v14c4 0 7 .5 9 2 2-1.5 5-2 9-2v-14c-4 0-7 .5-9 2zM12 6.5v14" />
+              </svg>
+              View as printed
+            </button>
+          ) : null}
+        </span>
       </div>
       {hint ? <p className="mb-1 text-xs text-gray-500 dark:text-gray-400">{hint}</p> : <div className="mb-1" />}
       <Input

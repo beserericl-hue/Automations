@@ -80,3 +80,62 @@ describe('CoverDesigner after a reload', () => {
     expect(screen.getByRole('button', { name: 'Redesign' })).toBeTruthy();
   });
 });
+
+describe('the cover in use', () => {
+  const cover = (o: object = {}) => ({
+    format: 'paperback', volume: 1, page_count: 681, isbn: null, notes: [], outdated: false,
+    front: { url: 'http://x/f.png', width_px: 1, height_px: 1 },
+    wrap: { url: 'http://x/w.png', width_in: 15.95, height_in: 10.25, spine_in: 1.7, dpi: 300, spine_has_text: true },
+    upload: { url: 'http://x/cover.pdf', kind: 'pdf' }, ...o,
+  });
+  const posts = () => apiFetch.mock.calls.filter((c) => c[1]?.method === 'POST');
+  function inUse() {
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <CoverDesigner projectId="p1" books={[]} isbns={{}} isbnsHardcover={{}} designedInExports look="rich" design={{ emblem: 'vessel', palette: 'steel' }} saving={false} onSave={vi.fn()} />
+      </QueryClientProvider>,
+    );
+  }
+  beforeEach(() => apiFetch.mockReset());
+
+  it('is drawn without being asked when it never was, from the saved design, once', async () => {
+    reply({ data: cover() });
+    inUse();
+    expect(await screen.findByAltText('Front cover')).toBeTruthy();
+    expect(posts()).toHaveLength(1);
+    expect(JSON.parse(posts()[0][1].body)).toEqual({ format: 'paperback', volume: 1 });
+    expect(screen.getByTestId('cover-kdp-file')).toHaveAttribute('href', 'http://x/cover.pdf');
+    expect(screen.getByTestId('cover-kdp-file')).toHaveTextContent('PDF');
+  });
+
+  it('is drawn again when the book has changed, and the old file is not offered meanwhile', async () => {
+    let finish: (v: unknown) => void = () => {};
+    apiFetch.mockImplementation((_p: string, o?: { method?: string }) =>
+      o?.method === 'POST' ? new Promise((r) => { finish = r; }) : Promise.resolve({ data: cover({ outdated: true }) }));
+    inUse();
+    expect(await screen.findByText(/Updating it/)).toBeTruthy();
+    expect(screen.getByAltText('Front cover')).toBeTruthy();
+    expect(screen.queryByTestId('cover-kdp-file')).toBeNull();
+    finish({ data: cover() });
+    expect(await screen.findByTestId('cover-kdp-file')).toBeTruthy();
+    expect(posts()).toHaveLength(1);
+  });
+
+  it('is left alone when it is up to date', async () => {
+    apiFetch.mockImplementation(async () => ({ data: cover() }));
+    inUse();
+    await screen.findByTestId('cover-kdp-file');
+    expect(posts()).toHaveLength(0);
+  });
+
+  it('a failed drawing is shown and not repeated', async () => {
+    apiFetch.mockImplementation(async (_p: string, o?: { method?: string }) => {
+      if (o?.method === 'POST') throw new Error('The cover could not be built.');
+      return { data: null };
+    });
+    inUse();
+    expect(await screen.findByText('The cover could not be built.')).toBeTruthy();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(posts()).toHaveLength(1);
+  });
+});

@@ -90,6 +90,11 @@ export interface PrintPdfOptions {
    * the trim, so the page count, and with it the spine, is the same either way.
    */
   bleedIn?: number;
+  /**
+   * Set the back matter on its own, with no chapters: the author's preview of those pages. The page
+   * numbers are left off, because where the section falls is only known once the whole book is built.
+   */
+  matterOnly?: boolean;
 }
 
 export interface PrintPdfResult {
@@ -159,7 +164,7 @@ export async function buildPrintPdf(opts: PrintPdfOptions): Promise<PrintPdfResu
   const bodySize = opts.bodySize ?? 11;
   const leading = opts.leading ?? bodySize * 1.32;
   const chapters = (opts.chapters || []).filter((c) => (c.text || '').trim());
-  if (!chapters.length) throw new Error('NO_CHAPTERS');
+  if (!chapters.length && !(opts.matterOnly && opts.back?.length)) throw new Error('NO_CHAPTERS');
 
   const gutter = gutterInches(opts.estimatedPages ?? 400);
   const pageW = trim.w * POINTS_PER_INCH;
@@ -569,12 +574,14 @@ export async function buildPrintPdf(opts: PrintPdfOptions): Promise<PrintPdfResu
       characterSpacing: 1,
       lineBreak: false,
     });
-    doc.fontSize(9).fillColor('#000');
-    doc.text(String(pageNo), left, fullH - botM + 16, {
-      width: textW,
-      align: 'center',
-      lineBreak: false,
-    });
+    if (!opts.matterOnly) {
+      doc.fontSize(9).fillColor('#000');
+      doc.text(String(pageNo), left, fullH - botM + 16, {
+        width: textW,
+        align: 'center',
+        lineBreak: false,
+      });
+    }
     doc.page.margins.top = savedTop;
     doc.page.margins.bottom = savedBottom;
   }

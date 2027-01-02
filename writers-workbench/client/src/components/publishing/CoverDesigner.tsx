@@ -7,7 +7,7 @@
  * publishers question AI-generated art, so the picture is built from geometry.
  */
 
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiFetch, type ApiEnvelope } from '../../lib/api';
 
@@ -15,7 +15,7 @@ type Format = 'paperback' | 'hardcover' | 'ebook';
 
 /** Named by where the file goes, because that is how an author thinks about it. */
 const TARGETS: { format: Format; label: string; hint: string }[] = [
-  { format: 'paperback', label: 'Amazon KDP paperback', hint: 'Back, spine and front with 0.125″ bleed. Upload as the cover.' },
+  { format: 'paperback', label: 'Amazon KDP paperback', hint: 'Back, spine and front with 0.125″ bleed, as one PDF.' },
   { format: 'ebook', label: 'Amazon Kindle ebook', hint: 'Front only, 1600 × 2560. No spine, no barcode.' },
   { format: 'hardcover', label: 'RPI Print hardcover (case wrap)', hint: 'Sized from the printer’s own template at this page count.' },
 ];
@@ -64,6 +64,10 @@ interface Result {
   notes: string[];
   design?: { emblem_label: string; scheme_label: string };
   created_at?: string;
+  /** The file to upload to KDP, in the format it takes. */
+  upload?: { url: string; kind: 'pdf' | 'jpg' } | null;
+  /** The book or the design has changed since it was drawn. */
+  outdated?: boolean;
 }
 
 interface Props {
@@ -82,7 +86,6 @@ export default function CoverDesigner({ projectId, books, isbns, isbnsHardcover,
   const [format, setFormat] = useState<Format>('paperback');
   const [volume, setVolume] = useState(books[0]?.index ?? 1);
   const [isbnDraft, setIsbnDraft] = useState<string | null>(null);
-  const [made, setResult] = useState<Result | null>(null);
   const queryClient = useQueryClient();
   const [look, setLook] = useState<'simple' | 'rich'>(savedLook);
   const [emblem, setEmblem] = useState(savedDesign?.emblem ?? 'auto');
@@ -112,18 +115,34 @@ export default function CoverDesigner({ projectId, books, isbns, isbnsHardcover,
     queryFn: async () => (await apiFetch<ApiEnvelope<Result | null>>(`/api/publishing/project/${projectId}/cover-design?format=${format}&volume=${volume}`)).data ?? null,
     staleTime: 30 * 60 * 1000, // the links last an hour
   });
-  const result = made ?? (saved.data?.front ? saved.data : null);
+  const result = saved.data?.front ? saved.data : null;
 
   const generate = useMutation({
-    mutationFn: async (v: number) => (await apiFetch<ApiEnvelope<Result>>(`/api/publishing/project/${projectId}/cover-design`, {
+    // Null draws the design already saved; a number, the one set on this screen.
+    mutationFn: async (v: number | null) => (await apiFetch<ApiEnvelope<Result>>(`/api/publishing/project/${projectId}/cover-design`, {
       method: 'POST',
-      body: JSON.stringify({ format, volume, look, ...choice(v) }),
+      body: JSON.stringify(v === null ? { format, volume } : { format, volume, look, ...choice(v) }),
     })).data!,
-    onSuccess: (r) => {
-      setResult(r);
-      queryClient.setQueryData(['cover-design', projectId, format, volume], r);
+    onSuccess: async (r) => {
+      const key = ['cover-design', projectId, r.format, r.volume];
+      // A lookup sent before this finished would put the older cover back.
+      await queryClient.cancelQueries({ queryKey: key });
+      queryClient.setQueryData(key, r);
     },
   });
+
+  // The cover in use is always on the screen: drawn by itself when it never was, and again when the
+  // book has changed since. Once per answer from the server, so a failure is shown and not repeated.
+  const drawnFor = useRef('');
+  const needsDrawing = designedInExports && saved.isSuccess && !saved.isFetching && (!saved.data?.front || Boolean(saved.data.outdated));
+  const answer = `${format}-${volume}-${saved.dataUpdatedAt}`;
+  const { mutate: draw, isPending: isDrawing } = generate;
+  useEffect(() => {
+    if (!needsDrawing || isDrawing || saving || drawnFor.current === answer) return;
+    drawnFor.current = answer;
+    draw(null);
+  }, [needsDrawing, isDrawing, saving, answer, draw]);
+  const drawing = designedInExports && isDrawing;
 
   /** Draw with the current direction, and remember it so the KDP package and printed copies match. */
   const run = (v: number) => {
@@ -142,6 +161,65 @@ export default function CoverDesigner({ projectId, books, isbns, isbnsHardcover,
   const sel = 'rounded border border-gray-300 bg-white px-2 py-1 text-sm dark:border-gray-600 dark:bg-gray-800';
   return (
     <div className="space-y-3" data-testid="cover-designer">
+      {drawing && (
+        <p role="status" className="rounded bg-gray-100 px-3 py-2 text-xs text-gray-700 dark:bg-gray-800 dark:text-gray-200">
+          {result ? 'The book has changed since this cover was drawn. Updating it…' : 'Drawing your cover at the book’s real page count. This takes a moment…'}
+        </p>
+      )}
+      {result && (
+        <div className="space-y-3" data-testid="cover-design-result">
+          <div className="flex flex-wrap items-start gap-4">
+            <figure className="w-48">
+              <img src={result.front.url} alt="Front cover" className="w-full rounded border border-gray-300 dark:border-gray-600" />
+              <figcaption className="mt-1 text-[11px] text-gray-500">
+                Front cover only · {result.front.width_px}×{result.front.height_px}px ·{' '}
+                <a className="text-brand-600 underline" href={result.front.url} download>download</a>
+              </figcaption>
+            </figure>
+            {result.wrap && (
+              <figure className="min-w-[16rem] flex-1">
+                <img src={result.wrap.url} alt="Full wrap: back, spine and front" className="w-full rounded border border-gray-300 dark:border-gray-600" />
+                <figcaption className="mt-1 text-[11px] text-gray-500">
+                  Front, spine and back · {result.wrap.width_in.toFixed(3)}″ × {result.wrap.height_in.toFixed(3)}″ at {result.wrap.dpi}dpi ·
+                  spine {result.wrap.spine_in.toFixed(3)}″ ({result.page_count} pages) ·{' '}
+                  <a className="text-brand-600 underline" href={result.wrap.url} download>download</a>
+                </figcaption>
+              </figure>
+            )}
+          </div>
+          {result.upload && !result.outdated && !generate.isPending && (
+            <p className="flex flex-wrap items-center gap-3 text-xs text-gray-600 dark:text-gray-300">
+              <a
+                data-testid="cover-kdp-file"
+                href={result.upload.url}
+                className="rounded-lg bg-brand-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-brand-700"
+              >
+                {result.upload.kind === 'pdf' ? 'Download the KDP cover (PDF)' : 'Download the Kindle cover (JPEG)'}
+              </a>
+              {result.upload.kind === 'pdf'
+                ? 'Back, spine and front on one page, with the bleed KDP asks for. Upload this file as the paperback cover.'
+                : 'Front only. Upload this file as the Kindle cover.'}
+            </p>
+          )}
+          {designedInExports ? (
+            <p className="rounded bg-emerald-50 px-3 py-2 text-xs text-emerald-800 dark:bg-emerald-950/30 dark:text-emerald-300" data-testid="cover-in-use">
+              In use. This design (the one you chose above, drawn again for each file) goes in the KDP package, the Kindle ebook, printed copies and the book’s page.
+            </p>
+          ) : (
+            <div className="flex flex-wrap items-center gap-3 rounded bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:bg-amber-950/30 dark:text-amber-200" data-testid="cover-not-in-use">
+              <span>Not in use yet: the book still goes out with the picture from the Art gallery.</span>
+              <button type="button" disabled={saving} onClick={() => onSave({ cover_style: 'designed' })} className="rounded bg-brand-600 px-3 py-1 font-medium text-white hover:bg-brand-700 disabled:opacity-50">
+                Use this cover for the book
+              </button>
+            </div>
+          )}
+          {result.notes.length > 0 && (
+            <ul className="list-disc space-y-0.5 pl-5 text-xs text-amber-700 dark:text-amber-300">
+              {result.notes.map((n, i) => <li key={i}>{n}</li>)}
+            </ul>
+          )}
+        </div>
+      )}
       <p className="text-xs text-gray-500 dark:text-gray-400">
         Drawn by the app from your title and genre, not generated by AI, so there is nothing to disclose to the publisher.
         Choose where the book is going; each destination gets its own size.
@@ -149,7 +227,7 @@ export default function CoverDesigner({ projectId, books, isbns, isbnsHardcover,
       <div className="flex flex-wrap items-end gap-3">
         <label className="text-xs">
           <span className="mb-0.5 block font-medium">Publisher / format</span>
-          <select className={sel} value={format} onChange={(e) => { setFormat(e.target.value as Format); setResult(null); setIsbnDraft(null); }}>
+          <select className={sel} value={format} onChange={(e) => { setFormat(e.target.value as Format); setIsbnDraft(null); }}>
             {TARGETS.map((t) => <option key={t.format} value={t.format}>{t.label}</option>)}
           </select>
         </label>
@@ -161,7 +239,7 @@ export default function CoverDesigner({ projectId, books, isbns, isbnsHardcover,
             onChange={(e) => {
               const v = e.target.value as 'simple' | 'rich';
               setLook(v);
-              setResult(null);
+             
               onSave({ cover_look: v });
             }}
           >
@@ -172,7 +250,7 @@ export default function CoverDesigner({ projectId, books, isbns, isbnsHardcover,
         {books.length > 1 && (
           <label className="text-xs">
             <span className="mb-0.5 block font-medium">Book</span>
-            <select className={sel} value={volume} onChange={(e) => { setVolume(Number(e.target.value)); setResult(null); setIsbnDraft(null); }}>
+            <select className={sel} value={volume} onChange={(e) => { setVolume(Number(e.target.value)); setIsbnDraft(null); }}>
               {books.map((b) => <option key={b.index} value={b.index}>{b.title || `Book ${b.index}`}</option>)}
             </select>
           </label>
@@ -201,14 +279,14 @@ export default function CoverDesigner({ projectId, books, isbns, isbnsHardcover,
       <div className="flex flex-wrap items-end gap-3" data-testid="cover-direction">
         <label className="text-xs">
           <span className="mb-0.5 block font-medium">Emblem</span>
-          <select className={sel} value={emblem} onChange={(e) => { setEmblem(e.target.value); setResult(null); }}>
+          <select className={sel} value={emblem} onChange={(e) => { setEmblem(e.target.value); }}>
             <option value="auto">Choose from the book’s description</option>
             {EMBLEMS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}
           </select>
         </label>
         <label className="text-xs">
           <span className="mb-0.5 block font-medium">Colors</span>
-          <select className={sel} value={palette} onChange={(e) => { setPalette(e.target.value); setResult(null); }}>
+          <select className={sel} value={palette} onChange={(e) => { setPalette(e.target.value); }}>
             <option value="auto">Automatic</option>
             {SCHEMES.map(([k, l]) => <option key={k} value={k}>{l}</option>)}
             <option value="custom">Pick my own…</option>
@@ -254,48 +332,6 @@ export default function CoverDesigner({ projectId, books, isbns, isbnsHardcover,
         </p>
       )}
       {generate.isError && <p className="text-xs text-red-500">{(generate.error as Error).message}</p>}
-
-      {result && (
-        <div className="space-y-3" data-testid="cover-design-result">
-          <div className="flex flex-wrap items-start gap-4">
-            <figure className="w-48">
-              <img src={result.front.url} alt="Front cover" className="w-full rounded border border-gray-300 dark:border-gray-600" />
-              <figcaption className="mt-1 text-[11px] text-gray-500">
-                Front cover only · {result.front.width_px}×{result.front.height_px}px ·{' '}
-                <a className="text-brand-600 underline" href={result.front.url} download>download</a>
-              </figcaption>
-            </figure>
-            {result.wrap && (
-              <figure className="min-w-[16rem] flex-1">
-                <img src={result.wrap.url} alt="Full wrap: back, spine and front" className="w-full rounded border border-gray-300 dark:border-gray-600" />
-                <figcaption className="mt-1 text-[11px] text-gray-500">
-                  Front, spine and back · {result.wrap.width_in.toFixed(3)}″ × {result.wrap.height_in.toFixed(3)}″ at {result.wrap.dpi}dpi ·
-                  spine {result.wrap.spine_in.toFixed(3)}″ ({result.page_count} pages) ·{' '}
-                  <a className="text-brand-600 underline" href={result.wrap.url} download>download</a>
-                </figcaption>
-              </figure>
-            )}
-          </div>
-          {designedInExports ? (
-            <p className="rounded bg-emerald-50 px-3 py-2 text-xs text-emerald-800 dark:bg-emerald-950/30 dark:text-emerald-300" data-testid="cover-in-use">
-              In use. This design (the one you chose above, drawn again for each file) goes in the KDP package, the Kindle ebook, printed copies and the book’s page.
-            </p>
-          ) : (
-            <div className="flex flex-wrap items-center gap-3 rounded bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:bg-amber-950/30 dark:text-amber-200" data-testid="cover-not-in-use">
-              <span>Not in use yet: the book still goes out with the picture from the Art gallery.</span>
-              <button type="button" disabled={saving} onClick={() => onSave({ cover_style: 'designed' })} className="rounded bg-brand-600 px-3 py-1 font-medium text-white hover:bg-brand-700 disabled:opacity-50">
-                Use this cover for the book
-              </button>
-            </div>
-          )}
-          {result.notes.length > 0 && (
-            <ul className="list-disc space-y-0.5 pl-5 text-xs text-amber-700 dark:text-amber-300">
-              {result.notes.map((n, i) => <li key={i}>{n}</li>)}
-            </ul>
-          )}
-        </div>
-      )}
-
     </div>
   );
 }
