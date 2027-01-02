@@ -1175,11 +1175,12 @@ contentActionsRouter.post(
       );
       dismissed.add(annotationId);
       const newMetadata = { ...meta, dismissed_annotations: [...dismissed] };
-      await supabase
+      const { error: saveErr } = await supabase
         .from('published_content_v2')
         .update({ metadata: newMetadata })
         .eq('id', chapter.id)
         .eq('user_id', userId);
+      if (saveErr) throw new Error(saveErr.message);
       res.json({ success: true, dismissed: annotationId });
     } catch (err) {
       logger.error({ err, userId, contentId: id }, 'content-actions: annotation dismiss failed');

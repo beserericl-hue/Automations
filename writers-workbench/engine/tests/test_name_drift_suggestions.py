@@ -105,6 +105,40 @@ class TestTheReplacementIsTheMatchedToken:
         assert flag["variant"] in text
 
 
+BIG_CAST = [
+    {"name": n}
+    for n in (
+        "Long-Reach", "Reach", "Eliza Hartley", "Wren", "Warm-Hands", "Counts-Geese", "Counts",
+        "Moss", "Will Atwell", "Father White", "Far-Shore", "Joan Pell", "Mary", "Cold-Iris",
+    )
+]  # fmt: skip
+
+
+class TestOrdinaryWordsAreNotNames:
+    """The author's report: "normal words in a normal sentence" listed as character drift."""
+
+    def test_words_that_start_a_sentence_are_left_alone(self) -> None:
+        text = (
+            "Each square had its box. Hardly anyone came. Aren't you going? Aren\u2019t you? Farm Road. "
+            "Charles County. Most went. Hill and Well. While it rained. Tell him. Many did. Could it? "
+            "He said Mass. Strips of meat hung there. Hell."
+        )
+        assert _character_name_consistency(text, BIG_CAST)["possible_renames"] == []
+
+    def test_an_old_spelling_near_a_word_inside_a_name_is_left_alone(self) -> None:
+        text = "There came a King from the Easterne Shoare."
+        assert _character_name_consistency(text, BIG_CAST)["possible_renames"] == []
+
+    def test_a_word_the_chapter_also_uses_in_lowercase_is_left_alone(self) -> None:
+        text = "Renn came in. Everyone ate the renn."
+        assert _character_name_consistency(text, BIG_CAST)["possible_renames"] == []
+
+    def test_real_misspellings_in_the_same_cast_are_still_caught(self) -> None:
+        text = "Eliza Hartly wrote to Will Atwel. Wrenn waited."
+        got = _character_name_consistency(text, BIG_CAST)["possible_renames"]
+        assert {r["found"] for r in got} == {"Hartly", "Atwel", "Wrenn"}
+
+
 class TestNoFlagsNoScan:
     def test_a_clean_chapter_produces_nothing_to_click(self) -> None:
         text = "Marcus Tayac walked the bluff. Dr. Renata Voss met him at the trench."

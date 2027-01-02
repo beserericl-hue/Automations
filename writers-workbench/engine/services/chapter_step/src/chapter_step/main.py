@@ -15,6 +15,8 @@ import json
 import re
 import unicodedata
 from difflib import SequenceMatcher
+from functools import lru_cache
+from importlib.resources import files
 from typing import Any, NamedTuple
 from uuid import UUID, uuid4
 
@@ -2941,6 +2943,12 @@ _HONORIFICS = frozenset(
 """Titles that appear inside roster entries and must never be matched against as names."""
 
 
+@lru_cache(maxsize=1)
+def _english_words() -> frozenset[str]:
+    """Ordinary lowercase English words of 4+ letters (SCOWL; see english_words.LICENSE)."""
+    return frozenset(files("chapter_step").joinpath("english_words.txt").read_text("utf-8").split())
+
+
 def _character_name_consistency(text: str, roster: list[dict]) -> dict:
     """Deterministic character-name cross-check (R119): which roster names appear, and any capitalized
     word in the prose that is a near-miss of a roster name (a likely rename, e.g. Mara→Meara).
@@ -2951,7 +2959,10 @@ def _character_name_consistency(text: str, roster: list[dict]) -> dict:
         common words within a 2-edit window),
       * candidate words must be >= 4 letters,
       * edit distance <= 1 for a roster token < 7 chars, <= 2 only for longer names, and the length
-        difference must be <= 1 (a rename is a typo of the SAME name, not a different-length word).
+        difference must be <= 1 (a rename is a typo of the SAME name, not a different-length word),
+      * a candidate that is an ordinary English word is never a misspelt name. Every sentence starts
+        with a capital, so on a 139-name roster (Reach, Warm-Hands, Counts-Geese) "Each", "Farm" and
+        "County" were all reported as misspellings, about five a chapter, and not one was real.
     ``consistent`` reflects RENAMES only — a roster character simply not appearing in one chapter is not
     an inconsistency (names_missing is still reported, for information)."""
     roster_full = [str(c.get("name") or "").strip() for c in roster if str(c.get("name") or "").strip()]
@@ -2961,11 +2972,14 @@ def _character_name_consistency(text: str, roster: list[dict]) -> dict:
     # Honorifics are not names. "Father Declan Murtagh" contributed the token "father", which sits
     # one edit from the ordinary word "Feather" — so a chapter using that word was flagged as
     # character drift and blocked from approval, with a one-click fix offering to rewrite it.
+    words = _english_words()
     roster_tokens = {
         t.lower()
         for n in roster_full
         for t in re.findall(r"[A-Za-z]{4,}", _deaccent(n))
         if t.lower() not in _HONORIFICS
+        # "Shore" in "Far-Shore" is a word inside a name, not a name anyone is called by.
+        and not (t.lower() in words and re.search(rf"-{t}\b|\b{t}-", _deaccent(n)))
     }
     low = _deaccent(text).lower()
     present = [
@@ -2978,10 +2992,15 @@ def _character_name_consistency(text: str, roster: list[dict]) -> dict:
     seen: set[str] = set()
     # Candidates come from the ORIGINAL text (an ASCII-only regex, so a "found" word stays a real span
     # for Apply Fix); we only de-accent the roster tokens they're compared against.
-    counts = Counter(re.findall(r"\b[A-Z][a-z]{3,}\b", text))
+    # A word cut off by an apostrophe ("Aren't", "Needn't") is a contraction, not a name.
+    counts = Counter(re.findall(r"\b[A-Z][a-z]{3,}\b(?!['\u2019]t\b)", text))
+    # A word the chapter also writes in lowercase is a word, whatever a dictionary says.
+    lowercase = set(re.findall(r"\b[a-z]{4,}\b", text))
     for w in counts:
         wl = w.lower()
         if wl in seen or wl in roster_tokens or wl in _NAME_STOP:
+            continue
+        if wl in words or wl in lowercase:
             continue
         for rt in roster_tokens:
             maxd = 1 if len(rt) < 7 else 2

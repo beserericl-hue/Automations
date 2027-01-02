@@ -275,6 +275,50 @@ describe('choosing between wordings', () => {
   });
 });
 
+describe('Leave alone', () => {
+  const two = (source: string) => [
+    { ...ANNOTATION, id: 'a1', source, message: 'First finding' },
+    { ...ANNOTATION, id: 'a2', source, message: 'Second finding' },
+  ];
+  const serve = (source: string, dismissReply: () => Promise<unknown>) =>
+    mockFetch.mockImplementation(async (path: string) =>
+      (path.endsWith('/annotations/dismiss') ? await dismissReply() : { ...RESPONSE, annotations: two(source) }) as never,
+    );
+
+  it.each(['drift_scan', 'craft_qa', 'genre_eval', 'listening'])('takes a %s finding off the list at the click', async (source) => {
+    serve(source, () => new Promise(() => {})); // the server has not answered
+    renderWithProviders(<AnnotationsPanel contentId="c1" />);
+    await screen.findByText('First finding');
+    fireEvent.click(screen.getAllByRole('button', { name: 'Leave alone' })[0]);
+    await waitFor(() => expect(screen.queryByText('First finding')).toBeNull());
+    expect(screen.getByText('Second finding')).toBeInTheDocument();
+    expect(screen.getByText('1 active')).toBeInTheDocument();
+  });
+
+  it('saves quick clicks one after another, never two at once', async () => {
+    const answer: Array<() => void> = [];
+    serve('drift_scan', () => new Promise((r) => answer.push(() => r({ success: true }))));
+    renderWithProviders(<AnnotationsPanel contentId="c1" />);
+    await screen.findByText('First finding');
+    fireEvent.click(screen.getAllByRole('button', { name: 'Leave alone' })[0]);
+    await waitFor(() => expect(screen.queryByText('First finding')).toBeNull());
+    fireEvent.click(screen.getByRole('button', { name: 'Leave alone' }));
+    await waitFor(() => expect(screen.queryByText('Second finding')).toBeNull());
+    expect(answer).toHaveLength(1);
+    answer[0]();
+    await waitFor(() => expect(answer).toHaveLength(2));
+  });
+
+  it('puts the finding back, and says so, when it could not be saved', async () => {
+    serve('drift_scan', () => Promise.reject(new Error('no connection')));
+    renderWithProviders(<AnnotationsPanel contentId="c1" />);
+    await screen.findByText('First finding');
+    fireEvent.click(screen.getAllByRole('button', { name: 'Leave alone' })[0]);
+    expect(await screen.findByRole('alert')).toHaveTextContent('no connection');
+    expect(screen.getByText('First finding')).toBeInTheDocument();
+  });
+});
+
 describe('a finding with no suggested wording', () => {
   const BARE = { ...ANNOTATION, id: 'craft_qa:ch7:3', suggestion: { action: 'note' as const } };
 

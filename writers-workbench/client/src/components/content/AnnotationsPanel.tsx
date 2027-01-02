@@ -175,8 +175,20 @@ export default function AnnotationsPanel({ contentId, onReveal, onHumanize, onAp
     },
   });
 
+  // Left alone by the author: gone from the list at the click, not when the server and a reload have
+  // answered. Put back, with the reason, if it could not be saved.
+  const [left, setLeft] = useState<ReadonlySet<string>>(new Set());
   const dismiss = useMutation({
     mutationFn: dismissAnnotation,
+    // One at a time: each save rewrites the chapter's whole list, so two at once lost one of them.
+    scope: { id: `annotations-dismiss-${contentId}` },
+    onMutate: ({ annotationId }) => setLeft((prev) => new Set(prev).add(annotationId)),
+    onError: (_err, { annotationId }) =>
+      setLeft((prev) => {
+        const next = new Set(prev);
+        next.delete(annotationId);
+        return next;
+      }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['chapter-audio', contentId] });
       queryClient.invalidateQueries({ queryKey: ['chapter-annotations', contentId] });
@@ -199,8 +211,8 @@ export default function AnnotationsPanel({ contentId, onReveal, onHumanize, onAp
   }
   if (!data) return null;
 
-  const active = data.annotations.filter((a) => !a.dismissed && !a.resolved);
-  const fixed = data.annotations.filter((a) => !a.dismissed && a.resolved);
+  const active = data.annotations.filter((a) => !a.dismissed && !a.resolved && !left.has(a.id));
+  const fixed = data.annotations.filter((a) => !a.dismissed && a.resolved && !left.has(a.id));
   // Group by source for stable ordering: drift_scan first (concrete fixes),
   // craft_qa second (the common case — pacing and prose, with a suggested replacement),
   // genre_eval last (craft suggestions).
@@ -226,13 +238,18 @@ export default function AnnotationsPanel({ contentId, onReveal, onHumanize, onAp
           </span>
         </div>
         <span className="text-xs text-gray-500">
-          drift {data.counts.by_source.drift_scan} · craft {data.counts.by_source.craft_qa} · genre{' '}
-          {data.counts.by_source.genre_eval}
-          {data.counts.by_source.listening ? ` · listening ${data.counts.by_source.listening}` : ''}
+          drift {driftAnnotations.length} · craft {craftAnnotations.length} · genre {genreAnnotations.length}
+          {listenAnnotations.length ? ` · listening ${listenAnnotations.length}` : ''}
         </span>
       </div>
 
       {bar}
+
+      {dismiss.isError && (
+        <p role="alert" className="px-4 py-2 text-xs text-red-500">
+          Couldn’t save “Leave alone”, so the finding is back in the list: {(dismiss.error as Error).message}
+        </p>
+      )}
 
       {active.length === 0 && (
         <div className="px-4 py-3 text-sm text-gray-500">
