@@ -92,6 +92,7 @@ exportRouter.post('/docx', requireAuth, requireTierFeature('kdp_export'), valida
       .eq('user_id', user_id)
       .eq('content_type', 'chapter')
       .in('status', ['approved', 'published'])
+      .is('deleted_at', null)
       .order('chapter_number', { ascending: true });
 
     if (chapError) {

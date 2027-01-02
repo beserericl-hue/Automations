@@ -134,7 +134,7 @@ async def _resolve_callback_content(payload: dict) -> dict | None:
     # No strict content_type filter: the DB stores blog_post / short_story while the request/assertion
     # says "blog" / "short story" — the keyword match disambiguates, and the routed content_type label
     # is what the op reports back.
-    q = client.table("published_content_v2").select("title,content_text,content_type")
+    q = client.table("published_content_v2").select("title,content_text,content_type").is_("deleted_at", None)
     if user_id:
         q = q.eq("user_id", user_id)
     rows = getattr(await q.limit(200).execute(), "data", None) or []

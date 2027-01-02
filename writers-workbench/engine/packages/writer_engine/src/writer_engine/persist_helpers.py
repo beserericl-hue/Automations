@@ -73,7 +73,11 @@ async def resolve_project_id(
 
     if not title:
         return None, None
-    q = client.table("writing_projects_v2").select("id,title,genre_slug,outline,user_id")
+    q = (
+        client.table("writing_projects_v2")
+        .select("id,title,genre_slug,outline,user_id")
+        .is_("deleted_at", None)
+    )
     if user_id:
         q = q.eq("user_id", user_id)
     rows = await _rows(await q.limit(500).execute())

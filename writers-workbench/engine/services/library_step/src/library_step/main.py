@@ -113,8 +113,8 @@ async def _op_lifecycle(payload: dict) -> dict:
             q = client.table("published_content_v2").select(cols)
             if user_id:
                 q = q.eq("user_id", user_id)
-            if action == "undelete":
-                q = q.eq("status", "deleted")
+            # A deleted item can only be undeleted: approving or publishing by name must never pick it.
+            q = q.eq("status", "deleted") if action == "undelete" else q.is_("deleted_at", None)
             # NOTE: do NOT filter by content_type here. The router/Gemini often passes a noise
             # content_type ("draft", "blog") that does not equal the stored value ("blog_post") and would
             # exclude the real row → a false not-found (it regressed approve/publish/reject/delete).
@@ -292,6 +292,7 @@ async def _op_retrieve(payload: dict) -> dict:
             client.table("writing_projects_v2")
             .select("id,title,genre_slug,status,outline")
             .neq("outline", "{}")
+            .is_("deleted_at", None)
         )
         if payload.get("user_id"):
             pq = pq.eq("user_id", payload["user_id"])
@@ -336,6 +337,8 @@ async def _op_retrieve(payload: dict) -> dict:
     q = client.table("published_content_v2").select(
         "id,title,status,content_type,project_id,chapter_number,created_at"
     )
+    if payload.get("status") != "deleted":
+        q = q.is_("deleted_at", None)
     # project_id scopes the query to one project (the UI's project view); content_type narrows it
     # (e.g. just chapters). When a project_id is given, order by chapter so the UI lists them in order.
     if payload.get("project_id"):
@@ -375,7 +378,12 @@ async def _op_list_outlines(payload: dict) -> dict:
     client = await _supabase_or_none()
     if client is None:
         return {"items": []}
-    q = client.table("writing_projects_v2").select("id,title,outline").neq("outline", "{}")
+    q = (
+        client.table("writing_projects_v2")
+        .select("id,title,outline")
+        .neq("outline", "{}")
+        .is_("deleted_at", None)
+    )
     # Scoped to the caller. This listed every user's outlines; it went unnoticed because nothing read
     # the list back — until hub.memory started remembering it for "pick #3".
     if payload.get("user_id"):
@@ -553,7 +561,12 @@ async def _resolve_artifact(
     project's chapter 1 by keyword and emailed the wrong one; and a non-existent title returned a wrong
     row instead of not-found."""
     if content_type == "outline":
-        q = client.table("writing_projects_v2").select("title,outline").neq("outline", "{}")
+        q = (
+            client.table("writing_projects_v2")
+            .select("title,outline")
+            .neq("outline", "{}")
+            .is_("deleted_at", None)
+        )
         if user_id:
             q = q.eq("user_id", user_id)
         rows = getattr(await q.limit(200).execute(), "data", None) or []
@@ -590,6 +603,7 @@ async def _resolve_artifact(
             client.table("published_content_v2")
             .select("title,content_text,content_type,chapter_number,project_id")
             .eq("content_type", "chapter")
+            .is_("deleted_at", None)
         )
         if user_id:
             q = q.eq("user_id", user_id)
@@ -613,7 +627,11 @@ async def _resolve_artifact(
         return _clean_str(match.get("content_text")), subject
 
     # short_story / newsletter / blog → published_content_v2 by title
-    q = client.table("published_content_v2").select("title,content_text,content_type,chapter_number")
+    q = (
+        client.table("published_content_v2")
+        .select("title,content_text,content_type,chapter_number")
+        .is_("deleted_at", None)
+    )
     if user_id:
         q = q.eq("user_id", user_id)
     if content_type:
@@ -734,7 +752,7 @@ async def _op_versions(payload: dict) -> dict:
             term = _clean_str(
                 payload.get("project_title") or payload.get("title") or payload.get("search_term")
             )
-            pq = client.table("writing_projects_v2").select("id,title")
+            pq = client.table("writing_projects_v2").select("id,title").is_("deleted_at", None)
             if user_id:
                 pq = pq.eq("user_id", user_id)
             pm = _best_match(getattr(await pq.limit(200).execute(), "data", None) or [], term, ("title",))
@@ -814,7 +832,11 @@ async def _revert_chapter(client, payload: dict, version_number: int, user_id) -
         current_text = cur[0].get("content_text")
     else:
         term = _clean_str(payload.get("project_title") or payload.get("title") or payload.get("search_term"))
-        q = client.table("published_content_v2").select("id,title,content_text,chapter_number,content_type")
+        q = (
+            client.table("published_content_v2")
+            .select("id,title,content_text,chapter_number,content_type")
+            .is_("deleted_at", None)
+        )
         if user_id:
             q = q.eq("user_id", user_id)
         q = q.eq("content_type", "chapter")
@@ -913,7 +935,7 @@ async def _op_revert(payload: dict) -> dict:
         current_outline, title = cur[0].get("outline") or {}, cur[0].get("title")
     else:
         term = _clean_str(payload.get("project_title") or payload.get("title") or payload.get("search_term"))
-        pq = client.table("writing_projects_v2").select("id,title,outline")
+        pq = client.table("writing_projects_v2").select("id,title,outline").is_("deleted_at", None)
         if user_id:
             pq = pq.eq("user_id", user_id)
         pm = _best_match(getattr(await pq.limit(200).execute(), "data", None) or [], term, ("title",))

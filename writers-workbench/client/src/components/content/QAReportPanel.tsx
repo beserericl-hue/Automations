@@ -18,6 +18,13 @@ interface QAReportPanelProps {
   onReveal?: Reveal;
 }
 
+/** What to tell the author when a click did not start a job, or null when it did. */
+function whyNotStarted(status: number, body: { jobId?: string; error?: { message?: string } }): string | null {
+  if (body.jobId) return null;
+  if (status === 402) return `Not enough credits: ${body.error?.message ?? 'buy more on the Billing page.'}`;
+  return `It did not start${body.error?.message ? `: ${body.error.message}` : ''}. Try again.`;
+}
+
 export default function QAReportPanel({ metadata, contentId, userId, contentText = '', onReveal }: QAReportPanelProps) {
   const [expanded, setExpanded] = useState(true);
   const report = metadata?.qa_report as QAReport | undefined;
@@ -32,8 +39,8 @@ export default function QAReportPanel({ metadata, contentId, userId, contentText
   // reports written before that carry no fingerprint and are flagged as unverifiable rather than
   // silently trusted.
   const [staleness, setStaleness] = useState<'current' | 'stale' | 'unknown'>('unknown');
-  // Q/A and the Q/A fix are priced (2026-11-03): a 402 says why nothing started.
-  const [creditError, setCreditError] = useState<string | null>(null);
+  // Why a click started nothing: no credits (402), or the server or engine refused. Never silent.
+  const [startError, setStartError] = useState<string | null>(null);
   useEffect(() => {
     const scored = report?.scored_sha256;
     if (!report) return;
@@ -68,6 +75,7 @@ export default function QAReportPanel({ metadata, contentId, userId, contentText
   const qaState = jobQueue.stateOf('qa');
   const qaRunning = qaState === 'queued';
   const qaError = qaState === 'error';
+  const qaMessage = qaError ? `The Q/A check did not work. ${jobQueue.jobs?.qa?.message ?? 'Try again.'}` : '';
 
   // Queue the Q/A as a background engine job (POST returns immediately with a job_id; the arq worker runs
   // it independent of this request/tab, so navigating away can't kill it). Poll + refetch via trackJob.
@@ -81,10 +89,10 @@ export default function QAReportPanel({ metadata, contentId, userId, contentText
         headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
       });
       const body = (await res.json()) as { jobId?: string; error?: { message?: string } };
-      setCreditError(res.status === 402 ? `Not enough credits: ${body.error?.message ?? 'buy more on the Billing page.'}` : null);
+      setStartError(whyNotStarted(res.status, body));
       if (body.jobId) jobQueue.trackJob('qa', body.jobId, [['content-detail', contentId]]);
     } catch {
-      /* button re-enables on next render */
+      setStartError('It did not start: the server could not be reached. Try again.');
     }
   }
 
@@ -102,10 +110,10 @@ export default function QAReportPanel({ metadata, contentId, userId, contentText
         headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
       });
       const body = (await res.json()) as { jobId?: string; error?: { message?: string } };
-      setCreditError(res.status === 402 ? `Not enough credits: ${body.error?.message ?? 'buy more on the Billing page.'}` : null);
+      setStartError(whyNotStarted(res.status, body));
       if (body.jobId) jobQueue.trackJob('qa-fix', body.jobId, [['content-detail', contentId], ['content-versions', contentId]]);
     } catch {
-      /* button re-enables on next render */
+      setStartError('It did not start: the server could not be reached. Try again.');
     }
   }
 
@@ -134,10 +142,10 @@ export default function QAReportPanel({ metadata, contentId, userId, contentText
         )}
         {qaError && (
           <p className="mt-2 text-xs text-red-500">
-            Failed to start Q/A check. Try again.
+            {qaMessage}
           </p>
         )}
-        {creditError && <p className="mt-2 text-xs text-red-600" role="alert" data-testid="qa-credit-error">{creditError}</p>}
+        {startError && <p className="mt-2 text-xs text-red-600" role="alert" data-testid="qa-credit-error">{startError}</p>}
       </div>
     );
   }
@@ -148,7 +156,7 @@ export default function QAReportPanel({ metadata, contentId, userId, contentText
 
   return (
     <div className="rounded-lg border border-gray-200 dark:border-gray-700 overflow-hidden">
-      {creditError && <p className="px-4 py-2 text-xs text-red-600" role="alert" data-testid="qa-credit-error">{creditError}</p>}
+      {startError && <p className="px-4 py-2 text-xs text-red-600" role="alert" data-testid="qa-credit-error">{startError}</p>}
       {staleness !== 'current' && (
         <div
           className={`px-4 py-2 text-xs ${
@@ -218,6 +226,7 @@ export default function QAReportPanel({ metadata, contentId, userId, contentText
           Q/A re-check queued — results will refresh when it finishes.
         </div>
       )}
+      {qaError && <p className="border-t border-gray-200 px-4 py-2 text-xs text-red-600 dark:border-gray-700" role="alert">{qaMessage}</p>}
       {fixRunning && (
         <div className="px-4 py-2 text-xs text-brand-700 dark:text-brand-300 border-t border-gray-200 dark:border-gray-700 bg-brand-50 dark:bg-brand-950/20">
           Rewrite-to-fix-Q/A queued — the chapter (and its Q/A report) refresh when it finishes (~2–4 min).

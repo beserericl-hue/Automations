@@ -25,6 +25,8 @@ export type QueuedJobState = 'queued' | 'error';
 export interface QueuedJob {
   state: QueuedJobState;
   jobId: string | null;
+  /** Why it failed, when the engine said. */
+  message?: string;
 }
 
 interface Entry extends QueuedJob {
@@ -79,9 +81,17 @@ function finish(fullKey: string): void {
   commit(next);
 }
 
-function markError(fullKey: string): void {
+function markError(fullKey: string, message?: string): void {
   const entry = store[fullKey];
-  if (entry) commit({ ...store, [fullKey]: { ...entry, state: 'error' } });
+  if (entry) commit({ ...store, [fullKey]: { ...entry, state: 'error', message } });
+}
+
+/** A job can finish its work and still fail to save it. That is a failure to the author. */
+function notSaved(result: unknown): string | null {
+  type Saved = { persist?: { persisted?: boolean; error?: string } | null };
+  const r = result as { payload?: { result?: Saved }; result?: Saved } | null | undefined;
+  const persist = r?.payload?.result?.persist ?? r?.result?.persist ?? (r as Saved | null | undefined)?.persist;
+  return persist?.persisted === false ? `It finished, but the result could not be saved${persist.error ? `: ${persist.error}` : ''}.` : null;
 }
 
 async function pollOnce(): Promise<void> {
@@ -96,8 +106,10 @@ async function pollOnce(): Promise<void> {
   for (const [key, e] of active) {
     try {
       const pr = await fetch(`/api/jobs/engine/${e.jobId}/status`, { headers });
-      const pj = (await pr.json()) as { status?: string };
-      if (pj.status === 'complete') finish(key);
+      const pj = (await pr.json()) as { status?: string; result?: unknown };
+      const unsaved = pj.status === 'complete' ? notSaved(pj.result) : null;
+      if (unsaved) markError(key, unsaved);
+      else if (pj.status === 'complete') finish(key);
       else if (pj.status === 'error' || pj.status === 'not_found') markError(key);
     } catch {
       // transient poll error — keep trying on the next tick
@@ -191,7 +203,7 @@ export function useEngineJobQueue(userId: string | undefined, scope = '') {
   const prefix = scope ? `${scope}|` : '';
   const jobs: Record<string, QueuedJob> = {};
   for (const [k, e] of Object.entries(jobsAll)) {
-    if (prefix ? k.startsWith(prefix) : !k.includes('|')) jobs[k.slice(prefix.length)] = { state: e.state, jobId: e.jobId };
+    if (prefix ? k.startsWith(prefix) : !k.includes('|')) jobs[k.slice(prefix.length)] = { state: e.state, jobId: e.jobId, message: e.message };
   }
 
   const stateOf = useCallback((key: string): QueuedJobState | undefined => jobsAll[full(key)]?.state, [jobsAll, full]);
