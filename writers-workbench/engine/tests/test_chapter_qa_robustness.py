@@ -101,7 +101,7 @@ class TestTheInputsAreBounded:
         self, monkeypatch: pytest.MonkeyPatch, logged: _Recorder
     ) -> None:
         calls = _stub_structured(monkeypatch, [ChapterCraftQa()])
-        huge = "word " * 40_000  # 200k chars
+        huge = "word " * 60_000  # 300k chars
         asyncio.run(M._score_chapter(huge, "1850"))
         assert len(calls[0]["prompt"]) < len(huge)
         assert "chapter.qa.text_truncated" in logged.names()
@@ -111,6 +111,15 @@ class TestTheInputsAreBounded:
         chapter = "word " * 7_000  # ~35k chars, a real chapter
         asyncio.run(M._score_chapter(chapter, "1850"))
         assert chapter in calls[0]["prompt"]
+        assert "chapter.qa.text_truncated" not in logged.names()
+
+    def test_a_long_real_chapter_is_read_to_its_last_line(
+        self, monkeypatch: pytest.MonkeyPatch, logged: _Recorder
+    ) -> None:
+        """The Ossuary's chapters run 65k-123k characters. The old 60k cut scored only their first part."""
+        calls = _stub_structured(monkeypatch, [ChapterCraftQa()])
+        asyncio.run(M._score_chapter("word " * 25_000 + "THE LAST LINE.", "1850"))
+        assert "THE LAST LINE." in calls[0]["prompt"]
         assert "chapter.qa.text_truncated" not in logged.names()
 
     def test_the_output_ceiling_is_raised_above_the_default(self, monkeypatch: pytest.MonkeyPatch) -> None:

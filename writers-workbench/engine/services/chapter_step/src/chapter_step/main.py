@@ -2568,8 +2568,11 @@ def _build_qa_system(period: str = "", roster_text: str = "") -> str:
         "quote and replacement empty rather than inventing a span — an honest note is useful, a "
         "fabricated anchor is not.\n"
         f"List AT MOST {QA_MAX_FINDINGS} findings and at most {QA_MAX_FINDINGS} research_gaps. Keep "
-        "problem and fix to one sentence each: a longer answer gets truncated at the output ceiling "
-        "and then parses as nothing at all, which loses every score.\n"
+        "problem and fix to one sentence of at most 30 words each, and a replacement to at most 120 "
+        "words: a longer answer gets truncated at the output ceiling and then parses as nothing at "
+        "all, which loses every score.\n"
+        "Decide before you write. State a finding as a conclusion, never your reasoning towards it. "
+        "If on reflection something is consistent or fine, leave it out.\n"
         "Return strict JSON matching ChapterCraftQa (include character_consistency and research_gaps)."
     )
 
@@ -2611,10 +2614,12 @@ parses, and ALL EIGHT scores are lost — which is how a real chapter came back 
 96-chapter outline and the guardrails lens: an output ceiling set for the typical case, discovered
 only after the money was spent."""
 
-QA_MAX_TEXT_CHARS = 60_000
-"""About 10k words. A chapter is ~7k words, but an expanded or repaired one can be far longer, and
-a prompt that grows without limit eventually pushes the answer into the ceiling above. Matches
-review.runner.MAX_DRAFT_CHARS."""
+QA_MAX_TEXT_CHARS = 250_000
+"""A safety stop, not a limit any real chapter should meet: about 45,000 words.
+
+It was 60,000, sized to ~7k-word chapters. All 17 chapters of The Ossuary are longer (65k-123k), so
+every report was decided on the first half or so and said nothing about it. The length of the
+chapter does not lengthen the answer; the answer is bounded by what the prompt asks for."""
 
 QA_MAX_TOKENS = 12_288
 
